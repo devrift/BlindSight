@@ -74,3 +74,30 @@ one-line change to move there. Do not unpin without re-reading those comments.
 under 25 cm, and `loop()` maps any rule containing "Stop" to `/stop.wav`.
 All three main-firmware copies carry both halves; changing the threshold means
 re-benching the ultrasonic readings and updating README plus this file.
+
+## Glasses variant (rev-2 wearable hardware)
+
+The glasses build adds a **fourth and fifth** entry point pair, kept in sync
+with each other (2-copy contract), and behaviourally aligned with the cane
+contract above:
+
+| # | File | For |
+|---|---|---|
+| 4 | `firmware/esp32_glasses/src/main.cpp` | PlatformIO / VS Code (glasses) |
+| 5 | `firmware/esp32_glasses/BlindSight_Glasses.ino` | Arduino IDE (glasses; needs "VL53L0X by Pololu") |
+
+Differences from the cane copies are **sensor layer only**: 3x VL53L0X
+time-of-flight on I2C (SDA 21 / SCL 23), XSHUT 13/14/27 with 10 k pulldowns,
+boot-assigned addresses 0x30/0x31/0x32, 33 ms timing budget. No-target reads
+return 999 cm exactly like the cane's `pulseIn` timeout, so every band rule
+(<25 stop, 25-45 steer, 45-100 careful, >=100 clear) is unchanged.
+
+Glasses-only fail-loud addition: if all three ToF sensors are dead the reflex
+returns "Sensors offline. Proceed carefully." instead of any clear claim, and
+partial failures log `DEGRADED: n sensor(s) offline` on every reading.
+
+The ESP32-CAM firmware (`firmware/esp32_cam/`, copies 1-2 of the camera pair)
+is shared unchanged by cane and glasses builds. Wiring and assembly for the
+glasses: `docs/hardware/GLASSES_V1_PIN_CHART.md`,
+`docs/hardware/GLASSES_V1_BOM.md`,
+`docs/hardware/GLASSES_V1_PRINT_AND_ASSEMBLY.md`.
