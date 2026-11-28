@@ -80,14 +80,14 @@ jobs:
       - name: Build main ESP32 (WiFiManager + Preferences)
         run: |
           set -o pipefail
-          pio run -d firmware/esp32_main 2>&1 | tee /tmp/pio-main.log || { grep -E "error:|Error" /tmp/pio-main.log | head -15 | sed 's/^/::error::/'; exit 1; }
+          pio run -d firmware/esp32_main 2>&1 | tee /tmp/pio-main.log || { grep -E "error:|Error|overflowed|multiple definition|undefined reference" /tmp/pio-main.log | head -15 | sed 's/^/::error::/'; exit 1; }
 
       - name: Build ESP32-CAM (WiFiManager)
         run: |
           set -o pipefail
-          pio run -d firmware/esp32_cam 2>&1 | tee /tmp/pio-cam.log || { grep -E "error:|Error" /tmp/pio-cam.log | head -15 | sed 's/^/::error::/'; exit 1; }
+          pio run -d firmware/esp32_cam 2>&1 | tee /tmp/pio-cam.log || { grep -E "error:|Error|overflowed|multiple definition|undefined reference" /tmp/pio-cam.log | head -15 | sed 's/^/::error::/'; exit 1; }
 
       - name: Build glasses ESP32 (VL53L0X variant)
         run: |
           set -o pipefail
-          pio run -d firmware/esp32_glasses 2>&1 | tee /tmp/pio-glasses.log || { grep -E "error:|Error" /tmp/pio-glasses.log | head -15 | sed 's/^/::error::/'; exit 1; }
+          pio run -d firmware/esp32_glasses 2>&1 | tee /tmp/pio-glasses.log || { grep -E "error:|Error|overflowed|multiple definition|undefined reference" /tmp/pio-glasses.log | head -15 | sed 's/^/::error::/'; exit 1; }
