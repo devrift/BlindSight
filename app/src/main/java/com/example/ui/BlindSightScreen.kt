@@ -711,7 +711,7 @@ private fun GlassesBleChip(linkState: String, lastRule: String, onConnect: () ->
     ) {
         Text(
             text = if (lastRule.isNotEmpty()) "BT glasses: $linkState - $lastRule" else "BT glasses: $linkState",
-            style = MaterialTheme.typography.labelSmall
+            style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp)
         )
         if (linkState != "Connected") {
             Button(onClick = {
