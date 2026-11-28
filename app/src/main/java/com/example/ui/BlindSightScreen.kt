@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -194,6 +196,11 @@ fun BlindSightScreen(
                 .background(canvasBg),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            GlassesBleChip(
+                linkState = uiState.bleLink,
+                lastRule = uiState.bleLastRule,
+                onConnect = { viewModel.connectGlassesBle() },
+            )
             // =================================================================
             // 1. TOP HEADER: Functional Connection Chips, Separated Hitbox Theme Switch & Settings
             // =================================================================
@@ -687,5 +694,38 @@ fun BlindSightScreen(
             },
             onDismiss = { viewModel.dismissUpdateDialog() }
         )
+    }
+}
+
+@Composable
+private fun GlassesBleChip(linkState: String, lastRule: String, onConnect: () -> Unit) {
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted -> if (granted.values.all { it }) onConnect() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = if (lastRule.isNotEmpty()) "BT glasses: $linkState - $lastRule" else "BT glasses: $linkState",
+            style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp)
+        )
+        if (linkState != "Connected") {
+            Button(onClick = {
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    permLauncher.launch(
+                        arrayOf(
+                            android.Manifest.permission.BLUETOOTH_SCAN,
+                            android.Manifest.permission.BLUETOOTH_CONNECT
+                        )
+                    )
+                } else {
+                    onConnect()
+                }
+            }) { Text("Connect") }
+        }
     }
 }

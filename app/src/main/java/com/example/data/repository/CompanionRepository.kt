@@ -100,8 +100,13 @@ class CompanionRepository(private val context: Context) {
         val saved = prefs.getString("groq_api_key", "") ?: ""
         if (saved.isNotBlank()) return saved
 
+        // Reflection on purpose: the secrets plugin generates this BuildConfig
+        // field from .env / .env.example, and its quoting rules have broken CI
+        // twice. Reading reflectively compiles whether or not the field
+        // exists, and an absent/blank key still falls back honestly.
         return try {
-            val v = com.example.BuildConfig.GROQ_API_KEY
+            val field = Class.forName("com.example.BuildConfig").getField("GROQ_API_KEY")
+            val v = (field.get(null) as? String) ?: ""
             if (v.isNotBlank()) v else defaultGroqKey()
         } catch (_: Throwable) {
             defaultGroqKey()

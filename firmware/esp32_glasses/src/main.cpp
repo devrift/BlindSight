@@ -1,0 +1,14 @@
+// BlindSight GLASSES variant - PlatformIO entry point.
+//
+// Single source of truth: the canonical glasses firmware lives in the
+// Arduino IDE sketch one directory up. We include it directly so PlatformIO
+// and Arduino IDE builds can never drift apart (the old multi-copy layout
+// shipped bugs that were fixed in only one copy). See
+// firmware/FIRMWARE_VARIANTS.md.
+//
+// Sensor layer vs the cane: 3x VL53L0X time-of-flight on one I2C bus
+// (SDA 21 / SCL 23), XSHUT 13/14/27 with 10 k pulldowns, boot-assigned
+// addresses 0x30-0x32. Wi-Fi / edge-server config comes from the
+// WiFiManager "BlindSight-Setup" portal + Preferences, same as cane v1.5.
+
+#include "../BlindSight_Glasses.ino"

@@ -25,28 +25,24 @@ Permits full-stack end-to-end integration testing against real working virtual I
 """
 from __future__ import annotations
 
-import io
-import sys
-import time
 import socket
 import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from http.server import HTTPServer, BaseHTTPRequestHandler
+
 
 def make_minimal_jpeg() -> bytes:
-    test_file = Path(__file__).resolve().parent.parent / "runtime" / "test_frame.jpg"
-    if test_file.is_file():
+    candidates = (
+        Path(__file__).resolve().parent.parent / "runtime" / "test_frame.jpg",
+        Path(__file__).resolve().parent.parent / "edge_server" / "runtime" / "latest.jpg",
+    )
+    for candidate in candidates:
         try:
-            return test_file.read_bytes()
-        except Exception:
-            pass
-
-    edge_latest = Path(__file__).resolve().parent.parent / "edge_server" / "runtime" / "latest.jpg"
-    if edge_latest.is_file():
-        try:
-            return edge_latest.read_bytes()
-        except Exception:
-            pass
+            if candidate.is_file():
+                return candidate.read_bytes()
+        except OSError:
+            continue  # unreadable candidate: fall through to the next source
 
     return bytes([
         0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
@@ -168,7 +164,7 @@ def get_local_ip() -> str:
     try:
         s.connect(("8.8.8.8", 80))
         ip = s.getsockname()[0]
-    except Exception:
+    except OSError:
         ip = "127.0.0.1"
     finally:
         s.close()
@@ -184,11 +180,11 @@ def run_servers():
         pi_server = HTTPServer(("0.0.0.0", 5000), VirtualPiGatewayHandler)
         pi_thread = threading.Thread(target=pi_server.serve_forever, daemon=True)
         pi_thread.start()
-        print(f"Virtual Raspberry Pi Server running on port 5000:")
-        print(f"  - http://127.0.0.1:5000/health")
-        print(f"  - http://127.0.4.1:5000/health")
+        print("Virtual Raspberry Pi Server running on port 5000:")
+        print("  - http://127.0.0.1:5000/health")
+        print("  - http://127.0.4.1:5000/health")
         print(f"  - http://{local_ip}:5000/health")
-    except Exception as e:
+    except OSError as e:
         print(f"Port 5000 busy or error: {e}")
 
     # 2. Start Virtual ESP32-CAM on port 8080
@@ -196,11 +192,11 @@ def run_servers():
         cam_8080 = HTTPServer(("0.0.0.0", 8080), VirtualEsp32CamHandler)
         cam_8080_thread = threading.Thread(target=cam_8080.serve_forever, daemon=True)
         cam_8080_thread.start()
-        print(f"Virtual ESP32-CAM Server running on port 8080:")
-        print(f"  - http://127.0.0.1:8080/capture")
-        print(f"  - http://127.0.43.50:8080/capture")
+        print("Virtual ESP32-CAM Server running on port 8080:")
+        print("  - http://127.0.0.1:8080/capture")
+        print("  - http://127.0.43.50:8080/capture")
         print(f"  - http://{local_ip}:8080/capture")
-    except Exception as e:
+    except OSError as e:
         print(f"Port 8080 busy or error: {e}")
 
     # 3. Start Virtual ESP32-CAM on standard port 80 (if permitted)
@@ -208,11 +204,11 @@ def run_servers():
         cam_80 = HTTPServer(("0.0.0.0", 80), VirtualEsp32CamHandler)
         cam_80_thread = threading.Thread(target=cam_80.serve_forever, daemon=True)
         cam_80_thread.start()
-        print(f"Virtual ESP32-CAM Server running on port 80 (standard HTTP):")
-        print(f"  - http://127.0.0.1/capture")
-        print(f"  - http://127.0.4.1/capture")
+        print("Virtual ESP32-CAM Server running on port 80 (standard HTTP):")
+        print("  - http://127.0.0.1/capture")
+        print("  - http://127.0.4.1/capture")
         print(f"  - http://{local_ip}/capture")
-    except Exception as e:
+    except OSError as e:
         print(f"Port 80 optional bind note: {e}")
 
     print("Virtual Hardware Hub ready for continuous testing.")

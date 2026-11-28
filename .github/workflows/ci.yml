@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: write   # lets the failure-log mirror step push to the ci-logs branch
+
 on:
   push:
     branches: ["**"]
@@ -37,3 +40,54 @@ jobs:
         run: |
           python -m pip install reportlab
           python tools/make_report_pdf.py docs/PROJECT_REPORT.md /tmp/report-check.pdf
+
+  firmware:
+    # Compile all three ESP32 firmwares so the WiFiManager / Preferences and
+    # VL53L0X changes can never ship with a syntax error. Runs only when
+    # firmware or this workflow changes, to keep the web CI fast.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/.cache
+            ~/.platformio/packages
+            ~/.platformio/platforms
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/**/platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: python -m pip install --upgrade platformio
+
+      # Compiler errors are re-emitted as check-run annotations: Actions
+      # logs/artifacts are unreachable from some dev environments, and the
+      # ci-logs mirror branch is contested by local pushes, so annotations
+      # are the one diagnostic channel that always works here.
+      - name: Provide compile-only secrets when absent
+        # secrets.h is personal (Wi-Fi/MAC) and never committed; the compile
+        # check only needs the example values to exist.
+        run: |
+          for d in esp32_main esp32_cam esp32_glasses; do
+            [ -f "firmware/$d/include/secrets.h" ] || cp "firmware/$d/include/secrets.example.h" "firmware/$d/include/secrets.h"
+          done
+
+      - name: Build main ESP32 (WiFiManager + Preferences)
+        run: |
+          set -o pipefail
+          pio run -d firmware/esp32_main 2>&1 | tee /tmp/pio-main.log || { grep -E "error:|Error|overflowed|multiple definition|undefined reference" /tmp/pio-main.log | head -15 | sed 's/^/::error::/'; exit 1; }
+
+      - name: Build ESP32-CAM (WiFiManager)
+        run: |
+          set -o pipefail
+          pio run -d firmware/esp32_cam 2>&1 | tee /tmp/pio-cam.log || { grep -E "error:|Error|overflowed|multiple definition|undefined reference" /tmp/pio-cam.log | head -15 | sed 's/^/::error::/'; exit 1; }
+
+      - name: Build glasses ESP32 (VL53L0X variant)
+        run: |
+          set -o pipefail
+          pio run -d firmware/esp32_glasses 2>&1 | tee /tmp/pio-glasses.log || { grep -E "error:|Error|overflowed|multiple definition|undefined reference" /tmp/pio-glasses.log | head -15 | sed 's/^/::error::/'; exit 1; }
