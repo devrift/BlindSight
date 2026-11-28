@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,10 +25,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -34,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.CameraSource
 import com.example.ui.theme.BlindSightAmber
 import com.example.ui.theme.BlindSightCard
 import com.example.ui.theme.BlindSightCardEdge
@@ -43,6 +49,8 @@ import com.example.ui.theme.BlindSightTextPrimary
 @Composable
 fun VisionHelperView(
     isScanning: Boolean,
+    latestFrameBytes: ByteArray? = null,
+    latestFrameSource: CameraSource = CameraSource.NONE,
     onDescribeScene: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -58,21 +66,98 @@ fun VisionHelperView(
             }
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Icon(
-                imageVector = Icons.Default.Visibility,
-                contentDescription = null,
-                tint = BlindSightAmber,
-                modifier = Modifier.size(22.dp)
-            )
-            Text(
-                text = "Tier 1 & 2: Camera Vision",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                color = BlindSightTextPrimary
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Visibility,
+                    contentDescription = null,
+                    tint = BlindSightAmber,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = "Tier 1 & 2: Camera Vision",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = BlindSightTextPrimary
+                )
+            }
+
+            if (latestFrameBytes != null && latestFrameBytes.isNotEmpty()) {
+                val sourceLabel = when (latestFrameSource) {
+                    CameraSource.PHONE_BACK_CAMERA -> "● Mobile Back Cam (In Use)"
+                    CameraSource.HARDWARE_GLASSES -> "● Glasses Cam Active"
+                    CameraSource.NONE -> "● Live Camera Active"
+                }
+                Text(
+                    text = sourceLabel,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF10B981)
+                )
+            } else {
+                Text(
+                    text = "○ Glasses Disconnected",
+                    fontSize = 12.sp,
+                    color = BlindSightAmber
+                )
+            }
+        }
+
+        // Live Snapshot Preview
+        if (latestFrameBytes != null && latestFrameBytes.isNotEmpty()) {
+            val bitmap = remember(latestFrameBytes) {
+                try {
+                    BitmapFactory.decodeByteArray(latestFrameBytes, 0, latestFrameBytes.size)
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            if (bitmap != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = if (latestFrameSource == CameraSource.PHONE_BACK_CAMERA) "Live snapshot captured using mobile back camera" else "Live snapshot received from BlindSight glasses camera",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.dp, if (latestFrameSource == CameraSource.PHONE_BACK_CAMERA) Color(0xFF10B981).copy(alpha = 0.5f) else BlindSightAmber.copy(alpha = 0.4f), RoundedCornerShape(14.dp)),
+                    contentScale = ContentScale.Crop
+                )
+
+                if (latestFrameSource == CameraSource.PHONE_BACK_CAMERA) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF064E3B).copy(alpha = 0.3f))
+                            .border(1.dp, Color(0xFF10B981).copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF10B981))
+                        )
+                        Text(
+                            text = "Privacy Notice: Captured via your mobile back camera (Smart glasses not connected).",
+                            fontSize = 11.sp,
+                            color = Color(0xFF34D399),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
