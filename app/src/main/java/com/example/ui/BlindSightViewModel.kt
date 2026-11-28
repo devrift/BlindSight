@@ -68,7 +68,9 @@ data class UiState(
     val canInstallPackages: Boolean = true,
     val showSettingsDialog: Boolean = false,
     val showHistoryDialog: Boolean = false,
-    val showTelemetryModal: Boolean = false
+    val showTelemetryModal: Boolean = false,
+    val bleLink: String = "off",
+    val bleLastRule: String = ""
 )
 
 class BlindSightViewModel(application: Application) : AndroidViewModel(application) {
@@ -76,6 +78,8 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     private val repository = CompanionRepository(application)
     private val hapticHelper = HapticHelper(application)
     private val updateHelper = AppUpdateHelper(application)
+    // BLE bridge to the glasses: reflex events + no-portal provisioning.
+    private val glassesBle = com.example.service.GlassesBleClient(application, viewModelScope)
     private var ttsHelper: TtsHelper? = null
     private var speechRecognizerHelper: SpeechRecognizerHelper? = null
     private var directAudioRecorder: com.example.service.DirectAudioRecorder? = null
@@ -109,6 +113,20 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             canInstallPackages = updateHelper.canInstallPackages(),
             gatewayUrl = repository.getGatewayUrl()
         )
+
+        viewModelScope.launch {
+            glassesBle.state.collect { st ->
+                _uiState.value = _uiState.value.copy(bleLink = st.name)
+            }
+        }
+        viewModelScope.launch {
+            glassesBle.lastEvent.collect { ev ->
+                if (ev != null) {
+                    _uiState.value = _uiState.value.copy(bleLastRule = ev.rule)
+                    speak(ev.rule)  // audio from the phone, through the user's earphones
+                }
+            }
+        }
 
         viewModelScope.launch {
             repository.telemetry.collect { tel ->
@@ -1306,6 +1324,8 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         val help = "BlindSight Voice Commands: 1. Tap the giant mic to ask questions. 2. Say 'what time is it' or 'battery level'. 3. Say 'turn on flashlight'. 4. Say 'describe' to inspect the surroundings. 5. Say 'remember' followed by an item location. 6. Say 'stop' anytime to silence audio."
         speak(help)
     }
+
+    fun connectGlassesBle() = glassesBle.connect()
 
     fun speak(text: String, onDone: (() -> Unit)? = null) {
         _uiState.value = _uiState.value.copy(
