@@ -72,3 +72,7 @@ my-upload-key.jks
 # OS Noise
 .DS_Store
 Thumbs.db
+
+# Gradle project-local cache: machine-specific binaries (java home paths,
+# config-cache state). Never commit - they poison CI on other machines.
+.gradle/
