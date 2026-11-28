@@ -81,16 +81,18 @@ The glasses build adds a **fourth and fifth** entry point pair, kept in sync
 with each other (2-copy contract), and behaviourally aligned with the cane
 contract above:
 
-| # | File | For |
-|---|---|---|
-| 4 | `firmware/esp32_glasses/src/main.cpp` | PlatformIO / VS Code (glasses) |
-| 5 | `firmware/esp32_glasses/BlindSight_Glasses.ino` | Arduino IDE (glasses; needs "VL53L0X by Pololu") |
+Same single-source-of-truth contract as the cane v1.5 firmware: the canonical
+file is `firmware/esp32_glasses/BlindSight_Glasses.ino`; the PlatformIO entry
+point `firmware/esp32_glasses/src/main.cpp` is a one-line `#include` wrapper.
+Arduino IDE users need **WiFiManager by tzapu** and **VL53L0X by Pololu**.
 
 Differences from the cane copies are **sensor layer only**: 3x VL53L0X
 time-of-flight on I2C (SDA 21 / SCL 23), XSHUT 13/14/27 with 10 k pulldowns,
 boot-assigned addresses 0x30/0x31/0x32, 33 ms timing budget. No-target reads
 return 999 cm exactly like the cane's `pulseIn` timeout, so every band rule
-(<25 stop, 25-45 steer, 45-100 careful, >=100 clear) is unchanged.
+(<25 stop, 25-45 steer, 45-100 careful, >=100 clear) is unchanged. Everything
+else (WiFiManager portal, Preferences-persisted server, /health probes,
+button-hold portal, background reconnect, ESP-NOW, WAV guards) is identical.
 
 Glasses-only fail-loud addition: if all three ToF sensors are dead the reflex
 returns "Sensors offline. Proceed carefully." instead of any clear claim, and

@@ -2,56 +2,64 @@
 
 MAIN ESP32 firmware for the glasses form factor: **3× VL53L0X time-of-flight
 sensors** on the frame front, **ESP32-CAM + OV2640 (75 mm ribbon)** and the
-ESP32 DevKit in the temple toolbox, PCM5102 DAC + speaker, tactile button,
-power bank over braided USB-C.
+ESP32 DevKit in the temple toolbox, PCM5102 DAC + speaker, tactile button on
+the toolbox lid, power bank over braided USB-C.
 
 The cane firmware (`firmware/esp32_main/`) is untouched and still valid for
-the cane build. This folder is a **new variant**, not a replacement.
+the cane build. This folder is a **variant**, not a replacement.
 
-## Entry points (keep in sync — 2-copy contract)
+## Source of truth (v1.5 contract)
 
-| # | File | For |
-|---|---|---|
-| 1 | `src/main.cpp` | PlatformIO / VS Code |
-| 2 | `BlindSight_Glasses.ino` | Arduino IDE (needs "VL53L0X by Pololu" from Library Manager) |
+Exactly ONE canonical file: `BlindSight_Glasses.ino`. The PlatformIO entry
+point `src/main.cpp` is a one-line `#include` wrapper, so the two build
+systems can never drift. Any behaviour change lands in the `.ino`.
 
-Any behaviour change must land in both in the same commit. The shared
-behaviour contract (Wi-Fi bounded wait, ESP-NOW guards, HTTP timeouts, WAV
-guards…) lives in `firmware/FIRMWARE_VARIANTS.md`.
+## Setup (zero-reflash, same as cane v1.5)
+
+1. Flash the sketch (PlatformIO `pio run -t upload`, or Arduino IDE with
+   libraries **WiFiManager by tzapu** and **VL53L0X by Pololu** installed).
+2. Upload voice clips: `./sync_clips.sh` then `pio run -t uploadfs`.
+   (Clips live in git only under `firmware/esp32_main/data/`; the glasses
+   `data/` folder is git-ignored — no duplicate binaries.)
+3. Power on: the ESP32 opens the **"BlindSight-Setup" captive portal** if no
+   saved Wi-Fi (or no reachable edge server). Join it from a phone, pick the
+   venue Wi-Fi, enter the edge-server IP + port. Saved in NVS — moving venues
+   never needs a reflash. **Hold the reflex button 3 s** any time to reopen
+   the portal.
+4. The only compile-time setting left is the camera MAC
+   (`BLINDSIGHT_CAMERA_MAC`, optional `include/secrets.h`, default
+   placeholder must be replaced with your CAM's printed MAC).
+
+## Serial boot expectations (115200)
+
+```
+VL53L0X LEFT: online at 0x30
+VL53L0X CENTRE: online at 0x31
+VL53L0X RIGHT: online at 0x32
+MAIN MAC: xx:xx:...   <- copy into the camera sketch
+```
+
+Any `init FAILED` line = wiring/solder fault on that sensor. `DEGRADED: n of
+3 ... offline` means the reflex will advise from the surviving sensors; if
+all three die it says **"Sensors offline. Proceed carefully."** and never
+claims the path is clear.
 
 ## What differs from the cane firmware
 
-Only the sensor layer:
+Sensor layer only:
 
 | | Cane (`esp32_main`) | Glasses (`esp32_glasses`) |
 |---|---|---|
 | Range sensors | 3× HC-SR04 ultrasonic, TRIG/ECHO pairs, 1 kΩ/2 kΩ echo dividers | 3× VL53L0X ToF on one I2C bus (SDA 21, SCL 23), XSHUT 13/14/27 with 10 kΩ pulldowns, addresses 0x30/0x31/0x32 assigned at boot |
 | No-target reading | `pulseIn` timeout → 999 cm | ToF timeout / range-status 4-5 → 999 cm (same convention) |
-| All sensors dead | n/a (ultrasonic has no init step) | reflex says **"Sensors offline. Proceed carefully."** — never "Path clear" |
-| Everything else | identical | identical (bands 25/45/100 cm, clips, ESP-NOW, gateway upload) |
+| All sensors dead | n/a | "Sensors offline. Proceed carefully." — never "Path clear" |
+| Everything else (portal, Preferences, probes, ESP-NOW, WAV guards, bands 25/45/100) | identical | identical |
 
-The **ESP32-CAM firmware is shared unchanged** (`firmware/esp32_cam/`) — the
-camera still ships JPEG chunks to the main ESP32 over ESP-NOW.
-
-## Build & flash (PlatformIO)
-
-1. `cp include/secrets.example.h include/secrets.h`, then edit SSID, password,
-   Pi host/port and your ESP32-CAM MAC.
-2. Build & upload: `pio run -t upload`.
-3. Sync voice clips from the single source of truth in git
-   (`firmware/esp32_main/data/`, the only committed copies):
-   `./sync_clips.sh`, then upload: `pio run -t uploadfs`.
-   (The glasses `data/` folder is git-ignored on purpose — no duplicate
-   binaries in the repo.)
-4. Serial monitor 115200: you must see three lines
-   `VL53L0X LEFT/CENTRE/RIGHT: online at 0x30/0x31/0x32`. Any `init FAILED`
-   line means a wiring/solder fault — fix before field use.
-5. Press the button: `L= C= R=` readings plus the spoken rule.
+The **ESP32-CAM firmware is shared unchanged** (`firmware/esp32_cam/`).
 
 ## Wiring quick reference (full chart: docs/hardware/GLASSES_V1_PIN_CHART.md)
 
 - I2C: SDA GPIO21, SCL GPIO23 → all three sensors (daisy-chained).
-- XSHUT: L=GPIO13, C=GPIO14, R=GPIO27, **each with a 10 kΩ pulldown to GND**
-  (keeps chips asleep until the boot sequence wakes them one at a time).
+- XSHUT: L=GPIO13, C=GPIO14, R=GPIO27, **each with a 10 kΩ pulldown to GND**.
 - VL53 VIN → ESP32 **3V3**, GND common.
 - DAC: BCK 26, WS 25, DIN 22. Button: GPIO32 → GND (INPUT_PULLUP).

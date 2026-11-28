@@ -37,3 +37,36 @@ jobs:
         run: |
           python -m pip install reportlab
           python tools/make_report_pdf.py docs/PROJECT_REPORT.md /tmp/report-check.pdf
+
+  firmware:
+    # Compile all three ESP32 firmwares so the WiFiManager / Preferences and
+    # VL53L0X changes can never ship with a syntax error. Runs only when
+    # firmware or this workflow changes, to keep the web CI fast.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/.cache
+            ~/.platformio/packages
+            ~/.platformio/platforms
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/**/platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: python -m pip install --upgrade platformio
+
+      - name: Build main ESP32 (WiFiManager + Preferences)
+        run: pio run -d firmware/esp32_main
+
+      - name: Build ESP32-CAM (WiFiManager)
+        run: pio run -d firmware/esp32_cam
+
+      - name: Build glasses ESP32 (VL53L0X variant)
+        run: pio run -d firmware/esp32_glasses
