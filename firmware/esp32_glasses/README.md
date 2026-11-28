@@ -38,7 +38,11 @@ camera still ships JPEG chunks to the main ESP32 over ESP-NOW.
 1. `cp include/secrets.example.h include/secrets.h`, then edit SSID, password,
    Pi host/port and your ESP32-CAM MAC.
 2. Build & upload: `pio run -t upload`.
-3. Upload voice clips: `pio run -t uploadfs` (clips live in `data/`).
+3. Sync voice clips from the single source of truth in git
+   (`firmware/esp32_main/data/`, the only committed copies):
+   `./sync_clips.sh`, then upload: `pio run -t uploadfs`.
+   (The glasses `data/` folder is git-ignored on purpose — no duplicate
+   binaries in the repo.)
 4. Serial monitor 115200: you must see three lines
    `VL53L0X LEFT/CENTRE/RIGHT: online at 0x30/0x31/0x32`. Any `init FAILED`
    line means a wiring/solder fault — fix before field use.
