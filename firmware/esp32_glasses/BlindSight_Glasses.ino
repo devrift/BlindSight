@@ -222,12 +222,20 @@ void startConfigPortal() {
 BLEServer *bleServer = nullptr;
 BLECharacteristic *bleTx = nullptr;
 bool bleReady = false;
+bool bleConnected = false;
 
-bool bleSubscribed() { return bleTx && bleTx->getSubscribedCount() > 0; }
+// This ESP32 core's BLECharacteristic has no getSubscribedCount(); connection
+// state from the server callbacks is the supported proxy (a notify to a
+// connected-but-not-subscribed client is simply dropped by the stack).
+bool bleSubscribed() { return bleReady && bleConnected && bleTx != nullptr; }
 
 class BleServerCb : public BLEServerCallbacks {
-  void onConnect(BLEServer *) override { Serial.println("[ble] phone connected"); }
+  void onConnect(BLEServer *) override {
+    bleConnected = true;
+    Serial.println("[ble] phone connected");
+  }
   void onDisconnect(BLEServer *s) override {
+    bleConnected = false;
     Serial.println("[ble] phone disconnected; restarting advertising");
     s->startAdvertising();
   }
@@ -354,9 +362,10 @@ void initToF() {
 float readCm(int i) {
   if (!tofOk[i]) return 999;
   uint16_t mm = tof[i].readRangeContinuousMillimeters();
-  if (tof[i].timeoutOccurred()) return 999;  // also clears the flag
-  uint8_t st = tof[i].readRangeStatus();
-  if (st == 4 || st == 5) return 999;  // out-of-bounds / signal fail = no target
+  // Pololu library exposes validity via the timeout flag (it also clears it).
+  // A timed-out ranging = nothing detectable in the cone = 999, same as the
+  // cane's no-echo convention.
+  if (tof[i].timeoutOccurred()) return 999;
   return mm / 10.0f;
 }
 

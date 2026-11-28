@@ -15,6 +15,7 @@ import { LanguageCode } from './types';
 import { LANGUAGES } from './services/companionState';
 import { AllyFaceOrb, AllyOrbState } from './components/AllyFaceOrb';
 import { ApkQrModal } from './components/ApkQrModal';
+import { EdgeCameraModal } from './components/EdgeCameraModal';
 
 const LOCKED_LANGUAGES: LanguageCode[] = ['en', 'hi', 'pa', 'bn'];
 
@@ -37,6 +38,7 @@ export const App: React.FC = () => {
   const [isCameraActive, setIsCameraActive] = useState<boolean>(true);
   const [isGlassesConnected, setIsGlassesConnected] = useState<boolean>(false);
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
+  const [isEdgeCamOpen, setIsEdgeCamOpen] = useState(false);
   const [aiResponse, setAiResponse] = useState<string>(
     "Directly ahead is clear. Doorway three steps forward on your right. Proceed with confidence."
   );
@@ -747,6 +749,28 @@ export const App: React.FC = () => {
             </div>
           </div>
 
+          {/* Glasses camera (edge server) trigger */}
+          <button
+            type="button"
+            onClick={() => setIsEdgeCamOpen(true)}
+            aria-label="Open glasses camera view"
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: '50%',
+              backgroundColor: isDarkMode ? 'rgba(10, 25, 52, 0.65)' : 'rgba(255, 255, 255, 0.75)',
+              border: '1px solid rgba(255, 255, 255, 0.22)',
+              color: textSecondaryColor,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              marginRight: 8,
+            }}
+          >
+            <Video size={15} />
+          </button>
+
           {/* APK QR Modal trigger */}
           <button
             type="button"
@@ -994,6 +1018,15 @@ export const App: React.FC = () => {
       {/* APK QR Modal */}
       {isQrModalOpen && (
         <ApkQrModal isOpen={isQrModalOpen} onClose={() => setIsQrModalOpen(false)} />
+      )}
+
+      {/* Glasses camera (edge server) modal */}
+      {isEdgeCamOpen && (
+        <EdgeCameraModal
+          isOpen={isEdgeCamOpen}
+          onClose={() => setIsEdgeCamOpen(false)}
+          isDarkMode={isDarkMode}
+        />
       )}
     </div>
   );
