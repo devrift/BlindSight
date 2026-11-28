@@ -375,7 +375,11 @@ struct __attribute__((packed)) ImagePacket {
   uint8_t data[CHUNK];
 };
 
-uint8_t imageBuf[MAX_JPEG];
+// Heap-allocated on purpose: 66 KB of STATIC DRAM plus the BLE stack
+// overflowed dram0_0_seg at link time. If the allocation ever fails we
+// disable the camera path loudly and keep the reflex alive.
+uint8_t *imageBuf = nullptr;
+bool frameBufOk = false;
 bool received[300];
 volatile bool imageReady = false;
 bool acceptingFrame = true;
@@ -390,7 +394,7 @@ uint16_t sum16(const uint8_t *d, size_t n) {
 bool isCamera(const uint8_t *mac) { return mac && memcmp(mac, CAMERA_MAC, 6) == 0; }
 
 void handlePacket(const uint8_t *srcMac, const uint8_t *data, int len) {
-  if (!acceptingFrame || !isCamera(srcMac)) return;
+  if (!acceptingFrame || !frameBufOk || !isCamera(srcMac)) return;
   if (len != (int)sizeof(ImagePacket)) return;
   const ImagePacket *p = (const ImagePacket *)data;
   if (p->magic != MAGIC || p->count == 0 || p->count > 300 ||
@@ -626,6 +630,12 @@ void setup() {
     Serial.printf("ESP IP: %s\n", WiFi.localIP().toString().c_str());
   } else {
     Serial.println("Wi-Fi not connected. Local ToF reflex fallback remains available.");
+  }
+
+  imageBuf = (uint8_t *)malloc(MAX_JPEG);
+  frameBufOk = (imageBuf != nullptr);
+  if (!frameBufOk) {
+    Serial.println("DEGRADED: no RAM for the frame buffer; camera path disabled, reflex stays alive");
   }
 
   initBLE();
