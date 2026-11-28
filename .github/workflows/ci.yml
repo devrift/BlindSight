@@ -65,32 +65,21 @@ jobs:
       - name: Install PlatformIO
         run: python -m pip install --upgrade platformio
 
+      # Compiler errors are re-emitted as check-run annotations: Actions
+      # logs/artifacts are unreachable from some dev environments, and the
+      # ci-logs mirror branch is contested by local pushes, so annotations
+      # are the one diagnostic channel that always works here.
       - name: Build main ESP32 (WiFiManager + Preferences)
         run: |
           set -o pipefail
-          pio run -d firmware/esp32_main 2>&1 | tee /tmp/pio-main.log
+          pio run -d firmware/esp32_main 2>&1 | tee /tmp/pio-main.log || { grep -E "error:|Error" /tmp/pio-main.log | head -15 | sed 's/^/::error::/'; exit 1; }
 
       - name: Build ESP32-CAM (WiFiManager)
         run: |
           set -o pipefail
-          pio run -d firmware/esp32_cam 2>&1 | tee /tmp/pio-cam.log
+          pio run -d firmware/esp32_cam 2>&1 | tee /tmp/pio-cam.log || { grep -E "error:|Error" /tmp/pio-cam.log | head -15 | sed 's/^/::error::/'; exit 1; }
 
       - name: Build glasses ESP32 (VL53L0X variant)
         run: |
           set -o pipefail
-          pio run -d firmware/esp32_glasses 2>&1 | tee /tmp/pio-glasses.log
-
-      # Actions logs are unreachable from some dev environments; mirror the
-      # failure log into the ci-logs branch so it stays readable (same
-      # pattern as android.yml).
-      - name: Publish failure log to ci-logs branch
-        if: failure()
-        run: |
-          cat /tmp/pio-main.log /tmp/pio-cam.log /tmp/pio-glasses.log > pio-build.log 2>/dev/null || true
-          git config user.email "ci@blindsight.local"
-          git config user.name "CI log bot"
-          git checkout --orphan ci-logs
-          git rm -rfq . > /dev/null 2>&1 || true
-          git add pio-build.log
-          git commit -q -m "ci log ${GITHUB_RUN_ID}"
-          git push -f origin ci-logs
+          pio run -d firmware/esp32_glasses 2>&1 | tee /tmp/pio-glasses.log || { grep -E "error:|Error" /tmp/pio-glasses.log | head -15 | sed 's/^/::error::/'; exit 1; }
