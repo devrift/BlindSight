@@ -69,6 +69,14 @@ jobs:
       # logs/artifacts are unreachable from some dev environments, and the
       # ci-logs mirror branch is contested by local pushes, so annotations
       # are the one diagnostic channel that always works here.
+      - name: Provide compile-only secrets when absent
+        # secrets.h is personal (Wi-Fi/MAC) and never committed; the compile
+        # check only needs the example values to exist.
+        run: |
+          for d in esp32_main esp32_cam esp32_glasses; do
+            [ -f "firmware/$d/include/secrets.h" ] || cp "firmware/$d/include/secrets.example.h" "firmware/$d/include/secrets.h"
+          done
+
       - name: Build main ESP32 (WiFiManager + Preferences)
         run: |
           set -o pipefail
