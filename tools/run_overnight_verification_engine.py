@@ -10,13 +10,13 @@ Runs rigorous multi-round testing across:
 - High-concurrency stress testing (100 iterations)
 - Live production Vercel artifact verification (Build 34)
 """
+import json
+import socket
 import sys
 import time
-import socket
-import urllib.request
 import urllib.error
-import json
-from pathlib import Path
+import urllib.request
+
 
 def test_url(url: str, expected_code: int = 200, timeout: float = 3.0) -> tuple[bool, int, bytes, float]:
     t0 = time.time()
@@ -32,21 +32,21 @@ def test_url(url: str, expected_code: int = 200, timeout: float = 3.0) -> tuple[
     except urllib.error.HTTPError as e:
         lat = (time.time() - t0) * 1000.0
         return (e.code == expected_code, e.code, b"", lat)
-    except Exception as e:
+    except (urllib.error.URLError, OSError, ValueError) as e:
         lat = (time.time() - t0) * 1000.0
         return (False, 0, str(e).encode(), lat)
 
 def run_continuous_audit_cycle(cycle_id: int):
-    print(f"\n============================================================")
+    print("\n============================================================")
     print(f"CYCLE #{cycle_id}: BLINDSIGHT CONTINUOUS TEST & DEBUG ENGINE")
-    print(f"============================================================")
+    print("============================================================")
 
     # 1. Host IP discovery
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect(("8.8.8.8", 80))
         local_ip = s.getsockname()[0]
-    except Exception:
+    except OSError:
         local_ip = "127.0.0.1"
     finally:
         s.close()
@@ -55,15 +55,15 @@ def run_continuous_audit_cycle(cycle_id: int):
 
     # Test A: Pi Edge Health across multiple virtual IPs (Loopback, Virtual AP 127.0.4.1, Virtual Hotspot 127.0.43.15, LAN IP)
     ok_loop, _, data_loop, lat_loop = test_url("http://127.0.0.1:5000/health")
-    ok_ap, _, data_ap, lat_ap = test_url("http://127.0.4.1:5000/health")
-    ok_hotspot, _, data_hotspot, lat_hotspot = test_url("http://127.0.43.15:5000/health")
-    ok_lan, _, data_lan, lat_lan = test_url(f"http://{local_ip}:5000/health")
+    ok_ap, _, _data_ap, lat_ap = test_url("http://127.0.4.1:5000/health")
+    ok_hotspot, _, _data_hotspot, lat_hotspot = test_url("http://127.0.43.15:5000/health")
+    ok_lan, _, _data_lan, lat_lan = test_url(f"http://{local_ip}:5000/health")
     pi_health_ok = ok_loop and ok_ap and ok_hotspot and ok_lan and (b"healthy" in data_loop)
     results.append(("Virtual IP Gateway Multi-Node Health (4 Virtual IPs)", pi_health_ok, f"{lat_loop:.1f}ms / {lat_ap:.1f}ms / {lat_hotspot:.1f}ms / {lat_lan:.1f}ms"))
 
     # Test B: Virtual ESP32-CAM Capture on Port 80 (Standard HTTP) & Port 8080
     ok_cam80, _, data_cam80, lat_cam80 = test_url("http://127.0.4.1/capture")
-    ok_cam8080, _, data_cam8080, lat_cam8080 = test_url("http://127.0.43.50:8080/capture")
+    ok_cam8080, _, _data_cam8080, lat_cam8080 = test_url("http://127.0.43.50:8080/capture")
     cam_ok = ok_cam80 and ok_cam8080 and len(data_cam80) > 100 and (data_cam80[:2] == b"\xff\xd8")
     results.append(("Virtual ESP32-CAM /capture (Port 80 & Port 8080)", cam_ok, f"P80:{lat_cam80:.1f}ms, P8080:{lat_cam8080:.1f}ms ({len(data_cam80)} bytes)"))
 
@@ -85,7 +85,7 @@ def run_continuous_audit_cycle(cycle_id: int):
             chat_data = json.loads(resp.read().decode("utf-8"))
             chat_ok = resp.status == 200 and "reply" in chat_data
             chat_lat = (time.time() - t_chat) * 1000.0
-    except Exception as e:
+    except (urllib.error.URLError, OSError, ValueError):
         chat_ok = False
         chat_lat = 0.0
     results.append(("Multimodal Vision Intent Processing", chat_ok, f"{chat_lat:.1f}ms"))
@@ -110,7 +110,7 @@ def run_continuous_audit_cycle(cycle_id: int):
         v_code = ver_json.get("versionCode")
         ver_ok = ok_ver and (v_code in (33, 34))
         ver_details = f"v{ver_json.get('versionName')} (Build {v_code})"
-    except Exception:
+    except (ValueError, UnicodeDecodeError):
         ver_ok = False
         ver_details = f"Code: {code_ver}"
     results.append(("Production Vercel Live Distribution", ver_ok, f"{lat_ver:.1f}ms - {ver_details}"))

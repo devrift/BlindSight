@@ -63,10 +63,31 @@ jobs:
         run: python -m pip install --upgrade platformio
 
       - name: Build main ESP32 (WiFiManager + Preferences)
-        run: pio run -d firmware/esp32_main
+        run: |
+          set -o pipefail
+          pio run -d firmware/esp32_main 2>&1 | tee /tmp/pio-main.log
 
       - name: Build ESP32-CAM (WiFiManager)
-        run: pio run -d firmware/esp32_cam
+        run: |
+          set -o pipefail
+          pio run -d firmware/esp32_cam 2>&1 | tee /tmp/pio-cam.log
 
       - name: Build glasses ESP32 (VL53L0X variant)
-        run: pio run -d firmware/esp32_glasses
+        run: |
+          set -o pipefail
+          pio run -d firmware/esp32_glasses 2>&1 | tee /tmp/pio-glasses.log
+
+      # Actions logs are unreachable from some dev environments; mirror the
+      # failure log into the ci-logs branch so it stays readable (same
+      # pattern as android.yml).
+      - name: Publish failure log to ci-logs branch
+        if: failure()
+        run: |
+          cat /tmp/pio-main.log /tmp/pio-cam.log /tmp/pio-glasses.log > pio-build.log 2>/dev/null || true
+          git config user.email "ci@blindsight.local"
+          git config user.name "CI log bot"
+          git checkout --orphan ci-logs
+          git rm -rfq . > /dev/null 2>&1 || true
+          git add pio-build.log
+          git commit -q -m "ci log ${GITHUB_RUN_ID}"
+          git push -f origin ci-logs
