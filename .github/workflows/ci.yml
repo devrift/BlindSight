@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: write   # lets the failure-log mirror step push to the ci-logs branch
+
 on:
   push:
     branches: ["**"]

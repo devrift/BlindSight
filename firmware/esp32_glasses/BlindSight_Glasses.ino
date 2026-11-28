@@ -45,6 +45,10 @@
 #include <LittleFS.h>
 #include <Wire.h>
 #include <VL53L0X.h>
+#include <BLEDevice.h>     // BLE bridge: provisioning + reflex events, no Wi-Fi needed
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
 #include <driver/i2s.h>
 
 #define BLINDSIGHT_FIRMWARE_VERSION "1.5.0-glasses"
@@ -197,6 +201,119 @@ void startConfigPortal() {
   Serial.println("[portal] Timed out. Continuing with offline reflex fallback.");
 }
 
+// ---------------- BLE bridge (glasses-only, additive) ----------------
+// Why this exists (field complaint, rev-2): the captive portal forces the
+// PHONE onto the ESP32's own access point, which kills the phone's mobile
+// data / venue Wi-Fi while configuring - "the network doesn't come and
+// nothing works". The BLE bridge fixes that twice over:
+//   1. PROVISIONING: the phone app writes {"ssid":..,"pass":..,"ip":..,"port":..}
+//      to the RX characteristic while the phone stays on its own network.
+//      Saved to Preferences, then restart. The portal remains as the
+//      no-app fallback.
+//   2. REFLEX EVENTS: every reflex decision is notified on TX, so the phone
+//      can play the matching clip / speak it through the user's own
+//      earphones - audio from the phone, over Bluetooth, with no Wi-Fi at
+//      all. The on-glasses speaker still plays too (safety redundancy).
+// Standard Nordic UART Service UUIDs so any nRF/BLE serial app can debug it.
+#define BLE_SERVICE_UUID "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+#define BLE_RX_UUID      "6e400002-b5a3-f393-e0a9-e50e24dcca9e"  // phone -> glasses
+#define BLE_TX_UUID      "6e400003-b5a3-f393-e0a9-e50e24dcca9e"  // glasses -> phone
+
+BLEServer *bleServer = nullptr;
+BLECharacteristic *bleTx = nullptr;
+bool bleReady = false;
+
+bool bleSubscribed() { return bleTx && bleTx->getSubscribedCount() > 0; }
+
+class BleServerCb : public BLEServerCallbacks {
+  void onConnect(BLEServer *) override { Serial.println("[ble] phone connected"); }
+  void onDisconnect(BLEServer *s) override {
+    Serial.println("[ble] phone disconnected; restarting advertising");
+    s->startAdvertising();
+  }
+};
+
+class BleRxCallbacks : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic *c) override {
+    String msg = String(c->getValue().c_str());
+    Serial.printf("[ble] rx: %s\n", msg.c_str());
+    // Tiny hand-rolled JSON pull (no ArduinoJson dependency): we accept
+    // {"ssid":"..","pass":"..","ip":"..","port":1234} and ignore the rest.
+    auto pull = [&msg](const char *key, char *dst, size_t dstLen) {
+      String k = String("\"") + key + "\":\"";
+      int s = msg.indexOf(k);
+      if (s < 0) return false;
+      s += k.length();
+      int e = msg.indexOf('"', s);
+      if (e <= s) return false;
+      msg.substring(s, e).toCharArray(dst, dstLen);
+      return true;
+    };
+    char ssid[33] = {0}, pass[65] = {0}, ip[16] = {0};
+    bool haveSsid = pull("ssid", ssid, sizeof(ssid));
+    pull("pass", pass, sizeof(pass));
+    bool haveIp = pull("ip", ip, sizeof(ip));
+    int port = 0;
+    int pk = msg.indexOf("\"port\":");
+    if (pk >= 0) port = msg.substring(pk + 7).toInt();
+    if (!haveSsid && !haveIp) {
+      Serial.println("[ble] message had no ssid/ip; ignored");
+      return;
+    }
+    prefs.begin("blindsight", false);
+    if (haveSsid) {
+      // ESP core persists WiFi.begin() credentials into NVS, which is where
+      // WiFiManager's saved-network fast path reads them from - so the BLE
+      // path and the portal path agree by construction.
+      WiFi.begin(ssid, pass);
+      Serial.printf("[ble] Wi-Fi credential saved for %s\n", ssid);
+    }
+    if (haveIp) {
+      IPAddress parsed;
+      if (parsed.fromString(ip)) {
+        prefs.putString("server_ip", ip);
+        if (port >= 1 && port <= 65535) prefs.putUShort("server_port", (uint16_t)port);
+        Serial.printf("[ble] edge server saved %s:%d\n", ip, port);
+      } else {
+        Serial.println("[ble] bad ip in message; ignored");
+      }
+    }
+    prefs.end();
+    if (bleSubscribed()) {
+      bleTx->setValue("saved");
+      bleTx->notify();
+    }
+    delay(300);
+    ESP.restart();  // clean boot applies everything (same as portal save)
+  }
+};
+
+void initBLE() {
+  BLEDevice::init("BlindSight-Glasses");
+  bleServer = BLEDevice::createServer();
+  if (!bleServer) { Serial.println("[ble] server init failed; continuing without BLE"); return; }
+  bleServer->setCallbacks(new BleServerCb());
+  BLEService *svc = bleServer->createService(BLE_SERVICE_UUID);
+  bleTx = svc->createCharacteristic(BLE_TX_UUID, BLECharacteristic::PROPERTY_NOTIFY);
+  bleTx->addDescriptor(new BLE2902());
+  BLECharacteristic *rx = svc->createCharacteristic(BLE_RX_UUID, BLECharacteristic::PROPERTY_WRITE);
+  rx->setCallbacks(new BleRxCallbacks());
+  svc->start();
+  BLEAdvertising *adv = bleServer->getAdvertising();
+  adv->addServiceUUID(BLE_SERVICE_UUID);
+  adv->start();
+  bleReady = true;
+  Serial.println("[ble] advertising as BlindSight-Glasses");
+}
+
+// Notify one JSON event to the phone, if anyone is subscribed. Never blocks
+// the reflex path: BLE failures are logged and dropped.
+void sendBleEvent(const String &json) {
+  if (!bleReady || !bleSubscribed()) return;
+  bleTx->setValue(json.c_str());
+  bleTx->notify();
+}
+
 // ---------------- VL53L0X trio (glasses sensor layer) ----------------
 VL53L0X tof[3];
 bool tofOk[3] = {false, false, false};
@@ -229,6 +346,7 @@ void initToF() {
   int dead = 0;
   for (int i = 0; i < 3; i++) if (!tofOk[i]) dead++;
   if (dead) Serial.printf("DEGRADED: %d of 3 range sensors offline at boot\n", dead);
+  sendBleEvent(String("{\"t\":\"sensors\",\"online\":") + (3 - dead) + ",\"dead\":" + dead + "}");
 }
 
 // Range in cm. 999 = nothing detectable in this sensor's cone (timeout or
@@ -394,6 +512,9 @@ const char *quickRule() {
 void triggerReflex() {
   const char *rule = quickRule();
   Serial.println(rule);
+  // Phone-side audio path: the app plays the matching clip / speaks the rule
+  // through the user's own earphones. Local speaker still plays (redundancy).
+  sendBleEvent(String("{\"t\":\"reflex\",\"rule\":\"") + rule + "\"}");
   if (strstr(rule, "Stop"))                 playFile("/stop.wav");
   else if (strstr(rule, "Move left"))       playFile("/left.wav");
   else if (strstr(rule, "Move right"))      playFile("/right.wav");
@@ -497,6 +618,8 @@ void setup() {
   } else {
     Serial.println("Wi-Fi not connected. Local ToF reflex fallback remains available.");
   }
+
+  initBLE();
 
   if (esp_now_init() != ESP_OK) { Serial.println("ESP-NOW init failed"); return; }
   esp_now_register_recv_cb(onData);
