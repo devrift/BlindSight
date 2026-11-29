@@ -40,7 +40,9 @@ export const App: React.FC = () => {
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
   const [isEdgeCamOpen, setIsEdgeCamOpen] = useState(false);
   const [aiResponse, setAiResponse] = useState<string>(
-    "Directly ahead is clear. Doorway three steps forward on your right. Proceed with confidence."
+    // Honest placeholder: nothing has been analysed yet. A fabricated scene
+    // description here would be read aloud by screen readers as if it were real.
+    "BlindSight ready. Double-tap to describe what is in front of you. Nothing has been analysed yet."
   );
   const [statusSubtitle, setStatusSubtitle] = useState<string>(
     "Single-tap: Speak  •  Double-tap: Describe  •  2 fingers: Silence"
@@ -213,8 +215,19 @@ export const App: React.FC = () => {
         ? await VisionAiService.describeScene(capturedDataUrl, currentLang, promptText)
         : await VisionAiService.queryGroqDirect(promptText, currentLang);
 
-      const cleanedReply = (reply || "Directly ahead is clear. Path is open.")
+      const cleanedReply = (reply || "")
         .replace(/\[ACTION:[^\]]+\]/gi, '').trim();
+
+      // An empty reply means the model returned nothing usable. Never invent a
+      // clear-path claim: a mobility aid must fail loudly, not optimistically.
+      if (!cleanedReply) {
+        const emptyMsg = "I could not analyse the scene. Nothing was returned. Please try again.";
+        setAiResponse(emptyMsg);
+        setOrbState('speak');
+        AudioService.playEarcon('error');
+        AudioService.speak(emptyMsg, currentLang, undefined, () => setOrbState('speak'), () => setOrbState(isStandbyPaused ? 'paused' : 'idle'));
+        return;
+      }
 
       setAiResponse(cleanedReply);
       setOrbState('speak');
@@ -230,10 +243,13 @@ export const App: React.FC = () => {
         }
       );
     } catch {
-      const fallback = "Path directly ahead is open. Proceed steadily.";
+      // The request FAILED, so we know nothing about the path. The previous
+      // message claimed it was open - dangerously optimistic for a blind user.
+      const fallback = "Scene description failed. I could not reach the assistant, so I cannot tell you what is ahead. Your path is unverified. Please try again or rely on the glasses reflex.";
       setAiResponse(fallback);
       setOrbState('speak');
-      AudioService.speak(fallback, currentLang, undefined, () => setOrbState('speak'), () => setOrbState('idle'));
+      AudioService.playEarcon('error');
+      AudioService.speak(fallback, currentLang, undefined, () => setOrbState('speak'), () => setOrbState(isStandbyPaused ? 'paused' : 'idle'));
     }
   }, [isStandbyPaused, currentLang, isCameraActive, triggerHaptic, handleResumeStandby]);
 
@@ -433,7 +449,13 @@ export const App: React.FC = () => {
     const SpeechRecognitionClass = win?.SpeechRecognition || win?.webkitSpeechRecognition;
 
     if (!SpeechRecognitionClass) {
-      alert("Speech recognition is not supported on this browser.");
+      // Spoken, never a visual alert: the user may not be able to see a popup.
+      const unsupported = "This browser cannot listen. Voice input needs Chrome or the BlindSight Android app. Your typed question box still works.";
+      setStatusSubtitle(unsupported);
+      setAiResponse(unsupported);
+      setOrbState('idle');
+      AudioService.playEarcon('error');
+      AudioService.speak(unsupported, currentLang);
       return;
     }
 
@@ -468,6 +490,9 @@ export const App: React.FC = () => {
           handleQuery(phrase);
         } else {
           setOrbState(isStandbyPaused ? 'paused' : 'idle');
+          // "I listened, I heard nothing" - without this the user cannot tell
+          // whether the mic worked at all.
+          AudioService.playEarcon('tick');
         }
       };
 
@@ -497,9 +522,29 @@ export const App: React.FC = () => {
         }
       };
 
-      recog.onerror = () => {
+      recog.onerror = (ev: any) => {
         if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
         setOrbState(isStandbyPaused ? 'paused' : 'idle');
+        const code = String(ev?.error || '');
+        // 'no-speech' just means silence: a short tick is enough, no nagging.
+        if (code === 'no-speech' || code === 'aborted') {
+          AudioService.playEarcon('tick');
+          return;
+        }
+        let msg: string;
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          msg = "Microphone permission is blocked. Allow the microphone in your browser settings, then tap again.";
+        } else if (code === 'network') {
+          msg = "Speech service could not be reached. Listening needs internet. Check your connection and tap again.";
+        } else if (code === 'audio-capture') {
+          msg = "No microphone was found. Connect one and tap again.";
+        } else {
+          msg = "Microphone error. Tap again to retry.";
+        }
+        setStatusSubtitle(msg);
+        setAiResponse(msg);
+        AudioService.playEarcon('error');
+        AudioService.speak(msg, currentLang);
       };
 
       recog.onend = () => {
@@ -508,6 +553,7 @@ export const App: React.FC = () => {
             finalizeAndSend();
           } else {
             setOrbState(isStandbyPaused ? 'paused' : 'idle');
+            AudioService.playEarcon('tick');
           }
         }
       };
@@ -516,6 +562,10 @@ export const App: React.FC = () => {
       recog.start();
     } catch {
       setOrbState(isStandbyPaused ? 'paused' : 'idle');
+      const startFail = "I could not start listening. Tap again to retry.";
+      setStatusSubtitle(startFail);
+      AudioService.playEarcon('error');
+      AudioService.speak(startFail, currentLang);
     }
   }, [orbState, currentLang, isStandbyPaused, handleStopSpeaking, handleQuery, handleResumeStandby, triggerHaptic]);
 
