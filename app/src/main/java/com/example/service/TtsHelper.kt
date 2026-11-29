@@ -42,6 +42,10 @@ class TtsHelper(
     private var mediaPlayer: MediaPlayer? = null
     private var gatewayUrl: String = ""
     private val isSpeakingActive = AtomicBoolean(false)
+
+    // When no voice engine can speak at all, the app buzzes instead. Debounced so
+    // a conversation does not turn into a continuous vibration.
+    private var lastMuteAlertAt = 0L
     private var playbackThread: Thread? = null
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
 
@@ -298,13 +302,52 @@ class TtsHelper(
     }
 
     private fun speakOnDevice(text: String) {
+        val wantedSpeech = isSpeakingActive.get() && text.isNotBlank()
         if (!isInitialized || text.isBlank() || !isSpeakingActive.get()) {
+            // This is the last resort in the audio chain: the neural stream failed
+            // or timed out AND the on-device engine is unavailable. For a blind
+            // user a silent app is indistinguishable from a dead phone, so buzz a
+            // distinct pattern rather than failing quietly.
+            if (wantedSpeech && !isInitialized) {
+                Log.w(tag, "No TTS engine available; alerting by vibration instead of silence")
+                alertSpeechUnavailable()
+            }
             onPlaybackFinished()
             return
         }
         val uId = "blindsight_${System.currentTimeMillis()}"
         val params = android.os.Bundle()
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, uId)
+        val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, uId)
+        if (result != null && result != TextToSpeech.SUCCESS) {
+            // The engine refused the utterance. Without this the user would just
+            // hear nothing and assume the app had answered.
+            Log.w(tag, "on-device TTS refused to speak (code $result)")
+            alertSpeechUnavailable()
+            onPlaybackFinished()
+        }
+    }
+
+    /**
+     * Three long buzzes: "I have something to say but no voice to say it with."
+     * Never spams - at most once per 30 seconds.
+     */
+    private fun alertSpeechUnavailable() {
+        val now = System.currentTimeMillis()
+        if (now - lastMuteAlertAt < 30_000L) return
+        lastMuteAlertAt = now
+        try {
+            val vib = context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+            if (vib?.hasVibrator() != true) return
+            val pattern = longArrayOf(0, 500, 200, 500, 200, 800)
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                vib.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vib.vibrate(pattern, -1)
+            }
+        } catch (e: Exception) {
+            Log.w(tag, "Could not vibrate the speech-unavailable alert: ${e.message}")
+        }
     }
 
     fun stop() {

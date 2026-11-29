@@ -85,10 +85,22 @@ fun ObstacleRadarView(
         label = "alertBg"
     )
 
-    val accessibilityDesc = if (isLive) {
-        "Obstacle safety radar. Status is ${telemetry.alert.title}. Closest obstacle is ${telemetry.minDistance} centimeters away. Left beam is ${telemetry.leftCm} cm. Center beam is ${telemetry.centerCm} cm. Right beam is ${telemetry.rightCm} cm."
-    } else {
-        "Obstacle safety radar. Hardware is not connected. Tap Demo Walk to test simulated ultrasonic radar."
+    // TalkBack reads this aloud, so it must say whether the numbers were
+    // measured or invented. The old text presented simulated demo distances as
+    // real readings, and quoted 0 cm as the closest obstacle while claiming the
+    // path was CLEAR.
+    val accessibilityDesc = when {
+        isAutoSweeping ->
+            "Simulation, not real sensors. Demo status is ${telemetry.alert.title}. " +
+                "Left beam ${telemetry.leftCm} centimeters, center ${telemetry.centerCm}, " +
+                "right ${telemetry.rightCm}. Stop the demo for real readings."
+        telemetry.isHardwareConnected ->
+            "Distance sensor status is ${telemetry.alert.title}. Closest beam reads " +
+                "${telemetry.minDistance} centimeters. Left beam is ${telemetry.leftCm} cm. " +
+                "Center beam is ${telemetry.centerCm} cm. Right beam is ${telemetry.rightCm} cm."
+        else ->
+            "Distance sensors are not connected. Nothing has been measured. " +
+                "Tap Demo Walk to hear how the alerts behave with simulated distances."
     }
 
     Column(
@@ -117,13 +129,17 @@ fun ObstacleRadarView(
                 )
                 Column {
                     Text(
-                        text = "Ultrasonic Reflex Radar",
+                        text = "Reflex Distance Sensors",
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = BlindSightTextPrimary
                     )
                     Text(
-                        text = if (isLive) "Real-time hardware obstacle telemetry" else "Status: Hardware glasses disconnected",
+                        text = when {
+                            isAutoSweeping -> "Simulated telemetry - not real sensors"
+                            telemetry.isHardwareConnected -> "Real-time sensor telemetry"
+                            else -> "Status: hardware glasses disconnected"
+                        },
                         fontSize = 12.sp,
                         color = if (isLive) BlindSightTextMuted else Color(0xFFF59E0B)
                     )
@@ -184,7 +200,7 @@ fun ObstacleRadarView(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (!isLive) {
-                        "ESP32 Smart Glasses Radar is not connected. Connect your glasses or tap \"Demo Walk\" above to test obstacle alerts."
+                        "The glasses distance sensors are not connected, so nothing has been measured. Connect your glasses, or tap \"Demo Walk\" above to hear how alerts behave with simulated distances."
                     } else if (isAutoSweeping) {
                         "Simulating moving obstacles and walking reflex feedback."
                     } else {

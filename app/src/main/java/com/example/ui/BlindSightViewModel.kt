@@ -1236,11 +1236,14 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             val status = if (lang == SupportedLanguage.HINDI) {
                 val glasses = if (isGlasses) "स्मार्ट चश्मा कनेक्टेड है।" else "स्मार्ट चश्मा कनेक्ट नहीं है।"
                 val camera = if (isGlasses) "स्मार्ट चश्मे का कैमरा सक्रिय है।" else if (isFallback) "विज़न के लिए मोबाइल का बैक कैमरा उपयोग में है।" else "मोबाइल कैमरा फॉलबैक बंद है।"
-                "हार्डवेयर स्थिति: $glasses $camera अल्ट्रासोनिक रडार ${if (isGlasses) "सक्रिय है।" else "हार्डवेयर कनेक्ट नहीं है।"} माइक्रोफोन चालू है।"
+                "हार्डवेयर स्थिति: $glasses $camera दूरी सेंसर ${if (isGlasses) "सक्रिय हैं।" else "कनेक्ट नहीं हैं, कुछ भी नहीं मापा गया।"} माइक्रोफोन केवल अनुरोध के दौरान सुनता है।
             } else {
                 val glasses = if (isGlasses) "Smart glasses are connected." else "Smart glasses are disconnected."
                 val camera = if (isGlasses) "Using smart glasses camera." else if (isFallback) "Mobile back camera is in use with spoken privacy notice." else "Mobile camera fallback is disabled."
-                "Hardware status: $glasses $camera Ultrasonic radar is ${if (isGlasses) "active." else "hardware disconnected."} Microphone is active."
+                // The glasses use laser time-of-flight sensors, not ultrasonic
+                // radar, and the microphone state is not something this line can
+                // verify - so neither is claimed any more.
+                "Hardware status: $glasses $camera Distance sensors are ${if (isGlasses) "active." else "disconnected, so nothing has been measured."} The microphone listens only while you are making a request."
             }
             _uiState.value = _uiState.value.copy(statusText = status)
             speak(status)
@@ -1276,6 +1279,10 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
 
     fun updateSensorDistance(leftCm: Int, centerCm: Int, rightCm: Int, isHardware: Boolean = true) {
         val tel = repository.updateSensors(leftCm, centerCm, rightCm, isHardware = isHardware)
+        // Simulated distances must not produce real alarms: a fake critical
+        // earcon plus an alert vibration is indistinguishable from a genuine
+        // obstacle to someone who cannot look at the screen.
+        if (!isHardware) return
         when (tel.alert) {
             ReflexAlert.STOP -> {
                 hapticHelper.vibrateAlert()
@@ -1297,12 +1304,12 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         hapticHelper.vibrateConfirm()
 
         if (next) {
-            speak("Demo walk enabled. Simulating sensor distance variations.")
+            speak("Demo walk enabled. These distances are simulated, not real sensor readings, and no alarms will sound.")
             startAutoSweepLoop()
         } else {
             autoSweepJob?.cancel()
             repository.setHardwareDisconnected()
-            speak("Demo walk stopped. Hardware radar is not connected.")
+            speak("Demo walk stopped. The distance sensors are not connected.")
         }
     }
 
@@ -1313,12 +1320,15 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             while (_uiState.value.isAutoSweeping) {
                 delay(2200)
                 step++
+                // isHardware = false on purpose: the old default (true) made the
+                // demo claim that real glasses were connected, which leaked into
+                // the hardware-status answer and the camera source.
                 when (step % 5) {
-                    0 -> updateSensorDistance(150, 180, 200)
-                    1 -> updateSensorDistance(80, 95, 110)
-                    2 -> updateSensorDistance(35, 60, 120)
-                    3 -> updateSensorDistance(18, 15, 22)
-                    4 -> updateSensorDistance(120, 40, 30)
+                    0 -> updateSensorDistance(150, 180, 200, isHardware = false)
+                    1 -> updateSensorDistance(80, 95, 110, isHardware = false)
+                    2 -> updateSensorDistance(35, 60, 120, isHardware = false)
+                    3 -> updateSensorDistance(18, 15, 22, isHardware = false)
+                    4 -> updateSensorDistance(120, 40, 30, isHardware = false)
                 }
             }
         }
