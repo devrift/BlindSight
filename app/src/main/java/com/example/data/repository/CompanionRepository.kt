@@ -740,7 +740,7 @@ class CompanionRepository(private val context: Context) {
             } else {
                 val glassesStr = if (isGlasses) "Smart glasses are connected." else "Smart glasses are disconnected."
                 val camStr = if (isGlasses) "Using smart glasses camera for vision." else if (isFallback) "When vision is requested, BlindSight uses your mobile back camera and explicitly announces 'Using your mobile back camera'." else "Mobile camera fallback is disabled."
-                "Hardware status: $glassesStr $camStr Distance sensors are ${if (isGlasses) "active." else "disconnected, so nothing has been measured."} The microphone listens only while you are making a request. BlindSight never streams or records in the background."
+                "Hardware status: $glassesStr $camStr Distance sensors are ${if (isGlasses) "active." else "disconnected, so nothing has been measured."} The microphone stays on while the app is open to hear the wake word, and that audio goes to Android's speech service instead of staying on the device. It pauses while BlindSight speaks or records your request, and Android closes the microphone once the app leaves the screen. There is no background recording service, so nothing is captured once the app is off screen."
             }
             return LocalCommandResult(reply)
         }
