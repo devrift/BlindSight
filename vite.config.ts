@@ -46,6 +46,10 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: path.resolve(process.cwd(), 'index.html'),
+        // index.html is the presenting page; technical.html is the long reference
+        // that used to be the front page. Without an entry here Vite does not copy
+        // it to dist/ and the link 404s in production.
+        technical: path.resolve(process.cwd(), 'technical.html'),
         app: path.resolve(process.cwd(), 'app.html')
       }
     }
@@ -54,6 +58,10 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 3000,
     strictPort: true,
+    // Vite 6 rejects any Host header it does not recognise, which blocks
+    // sandboxed and proxied previews. The dev server binds to every interface
+    // already and serves no secrets, so accept any host.
+    allowedHosts: true,
     watch: {
       ignored: ['**/build/**', '**/.gradle/**', '**/app/build/**', '**/*.apk', '**/edge_server/**', '**/*.log']
     },
@@ -76,6 +84,7 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 3000,
     strictPort: true,
+    allowedHosts: true,
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:5000',
