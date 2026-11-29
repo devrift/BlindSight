@@ -5,6 +5,19 @@
   "outputDirectory": "dist",
   "headers": [
     {
+      "source": "/version.json",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/json; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
+    },
+    {
       "source": "/BlindSight.apk",
       "headers": [
         {

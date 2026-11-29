@@ -318,11 +318,10 @@ class TtsHelper(
         val window = text.take(limit)
         // Last sentence end inside the window. U+0964 is the danda that ends a
         // sentence in Hindi, Punjabi and Bengali.
+        // maxOf only has two- and three-argument overloads, so nest it.
         val sentenceEnd = maxOf(
-            window.lastIndexOf('.'),
-            window.lastIndexOf('?'),
-            window.lastIndexOf('!'),
-            window.lastIndexOf('\u0964')
+            maxOf(window.lastIndexOf('.'), window.lastIndexOf('?')),
+            maxOf(window.lastIndexOf('!'), window.lastIndexOf('\u0964'))
         )
         val notice = when (currentLanguage) {
             SupportedLanguage.HINDI -> " उत्तर छोटा किया गया है।"

@@ -55,12 +55,19 @@ class AppUpdateHelper(private val context: Context) {
     ) {
         thread(name = "BlindSightUpdateCheck") {
             try {
-                val url = URL(versionUrl)
+                // This one file decides whether an update is ever offered, so a
+                // cached copy is the difference between "update found" and an app
+                // that silently stays old forever. The cache-buster defeats any
+                // proxy that ignores the no-store header the site sends.
+                val url = URL("$versionUrl?cb=${System.currentTimeMillis()}")
                 val conn = url.openConnection() as HttpURLConnection
                 conn.connectTimeout = 4000
                 conn.readTimeout = 4000
                 conn.requestMethod = "GET"
+                conn.useCaches = false
                 conn.setRequestProperty("User-Agent", "BlindSight-Android/${currentVersionName}")
+                conn.setRequestProperty("Cache-Control", "no-cache")
+                conn.setRequestProperty("Pragma", "no-cache")
 
                 if (conn.responseCode == 200) {
                     val rawJson = conn.inputStream.bufferedReader().use { it.readText() }
