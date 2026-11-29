@@ -37,11 +37,13 @@ import importlib
 import importlib.util
 import inspect
 import json
+import os
 import re
 import sys
 import tempfile
 import threading
 from pathlib import Path
+from typing import ClassVar
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EDGE_DIR = REPO_ROOT / "edge_server"
@@ -592,6 +594,151 @@ def main() -> int:
             f"the {label} admits what it cannot measure",
             battery_admissions[label] in text,
         )
+
+    # ------------------------------------------------- Groq proxy (/api/llm)
+    # The Android app used to ship a Groq API key inside the APK, stored
+    # backwards and reversed at runtime so a secret scanner would not see it.
+    # These routes are the replacement: the key lives in the gateway's
+    # environment and the phone sends its prompt instead of a credential.
+    llm_rules = {str(r) for r in app.url_map.iter_rules()}
+    check("the gateway exposes /api/llm for the phone to borrow its key",
+          "/api/llm" in llm_rules)
+    check("the gateway exposes /api/transcribe",
+          "/api/transcribe" in llm_rules)
+
+    saved_key = os.environ.pop("GROQ_API_KEY", None)
+    try:
+        r = client.post("/api/llm", json={"prompt": "what is ahead of me"})
+        check("without a key /api/llm refuses with 503, not a fake reply",
+              r.status_code == 503, f"got {r.status_code}")
+        body = r.get_json() or {}
+        check("the refusal names the missing key",
+              body.get("error") == "no_groq_key", str(body)[:80])
+        check("the refusal says how to fix it",
+              "GROQ_API_KEY" in str(body.get("detail", "")), str(body)[:80])
+
+        r = client.post("/api/llm", json={})
+        check("a missing prompt is a 400", r.status_code == 400, f"got {r.status_code}")
+
+        r = client.post("/api/llm", json={"prompt": "x" * 5000})
+        check("an over-long prompt is rejected before it is forwarded",
+              r.status_code in (400, 413), f"got {r.status_code}")
+
+        # 400 bytes is the handler's own floor, so 100 is rejected on size while
+        # 800 clears it and reaches the key check.
+        r = client.post("/api/transcribe", data=b"x" * 100)
+        check("too-short audio is a 400, whatever the key situation",
+              r.status_code == 400, f"got {r.status_code}")
+
+        r = client.post("/api/transcribe", data=b"x" * 800)
+        check("usable audio without a key is refused with 503",
+              r.status_code == 503, f"got {r.status_code}")
+
+        r = client.post("/api/transcribe", data=b"x" * (13 * 1024 * 1024))
+        check("audio above the 12 MB ceiling is a 413",
+              r.status_code == 413, f"got {r.status_code}")
+
+        health = client.get("/health").get_json() or {}
+        check("/health says plainly that the Groq proxy is not configured",
+              health.get("groq_proxy_active") is False, str(health.get("groq_proxy_active")))
+        check("/health never prints the key itself",
+              "GROQ_API_KEY" not in json.dumps(health))
+
+        # Now the configured path. `requests` is imported inside the route, so a
+        # stand-in module in sys.modules is what it will actually pick up: this
+        # exercises the real handler, its payload and its response parsing.
+        class _FakeResponse:
+            def __init__(self, status_code, payload):
+                self.status_code = status_code
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        class _FakeRequests:
+            RequestException = type("RequestException", (Exception,), {})
+            sent: ClassVar[dict] = {}
+
+            @classmethod
+            def post(cls, url, **kwargs):
+                # **kwargs on purpose: naming json= here would shadow the json
+                # module that the assertions below use.
+                cls.sent = {"url": url,
+                            "headers": kwargs.get("headers") or {},
+                            "json": kwargs.get("json") or {},
+                            "timeout": kwargs.get("timeout")}
+                return _FakeResponse(200, {
+                    "choices": [{"message": {"role": "assistant", "content": "Path ahead."}}]
+                })
+
+        sys.modules["requests"] = _FakeRequests
+        os.environ["GROQ_API_KEY"] = "gsk_fake_key_for_test_only_0000000"
+        try:
+            r = client.post("/api/llm", json={
+                "system": "You are BlindSight.",
+                "prompt": "what is ahead of me",
+                "history": [{"role": "user", "content": "hello"}],
+            })
+            check("with a key the gateway answers for the phone",
+                  r.status_code == 200, f"got {r.status_code}")
+            payload = r.get_json() or {}
+            content = ((payload.get("choices") or [{}])[0].get("message") or {}).get("content")
+            check("the reply keeps the shape the Android parser already reads",
+                  content == "Path ahead.", str(payload)[:120])
+            check("the reply is marked as proxied", payload.get("proxied") is True)
+            check("the key is not echoed back to the caller",
+                  "gsk_fake_key_for_test_only_0000000" not in r.get_data(as_text=True))
+
+            sent = _FakeRequests.sent
+            check("the key travels only in the Authorization header",
+                  sent.get("headers", {}).get("Authorization") ==
+                  "Bearer gsk_fake_key_for_test_only_0000000")
+            check("the request goes to Groq's chat endpoint",
+                  "chat/completions" in sent.get("url", ""))
+            check("the phone's system prompt is forwarded",
+                  sent.get("json", {}).get("messages", [{}])[0].get("content") ==
+                  "You are BlindSight.")
+            check("the conversation history is forwarded with it",
+                  len(sent.get("json", {}).get("messages", [])) == 3,
+                  str(len(sent.get("json", {}).get("messages", []))))
+            check("the forwarded call has a timeout, so it cannot hang",
+                  isinstance(sent.get("timeout"), float) and sent["timeout"] > 0)
+
+            health = client.get("/health").get_json() or {}
+            check("/health reports the proxy as live once a key exists",
+                  health.get("groq_proxy_active") is True)
+
+            # A Groq failure must not be dressed up as an answer.
+            class _Failing(_FakeRequests):
+                @classmethod
+                def post(cls, url, **kwargs):
+                    return _FakeResponse(500, {})
+
+            sys.modules["requests"] = _Failing
+            r = client.post("/api/llm", json={"prompt": "hello"})
+            check("an upstream failure comes back as 502, never as a reply",
+                  r.status_code == 502, f"got {r.status_code}")
+            check("the failure says what happened",
+                  (r.get_json() or {}).get("error") == "llm_failed")
+
+            # An empty completion is a real result for transcription: silence.
+            class _Empty(_FakeRequests):
+                @classmethod
+                def post(cls, url, **kwargs):
+                    return _FakeResponse(200, {"text": ""})
+
+            sys.modules["requests"] = _Empty
+            r = client.post("/api/transcribe", data=b"x" * 800)
+            check("silence transcribes to an empty string, not an error",
+                  r.status_code == 200 and (r.get_json() or {}).get("empty") is True,
+                  f"got {r.status_code}")
+        finally:
+            sys.modules.pop("requests", None)
+    finally:
+        if saved_key is not None:
+            os.environ["GROQ_API_KEY"] = saved_key
+        else:
+            os.environ.pop("GROQ_API_KEY", None)
 
     # ------------------------------------------- Vercel speech function (/api/tts)
     # The Android app speaks through https://blindsightai.vercel.app/api/tts, so

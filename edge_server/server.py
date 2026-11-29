@@ -190,6 +190,10 @@ def health():
         "mic_available": jarvis_assistant.mic_available if jarvis_assistant else False,
         "llm_brain": "Google Gemini 2.5 Flash Lite (Multimodal Vision + Voice)" if os.getenv("GEMINI_API_KEY") else "Local Intent Router / Ollama",
         "gemini_active": bool(os.getenv("GEMINI_API_KEY")),
+        # The phone carries no model key any more, so whether this gateway can
+        # answer on its behalf is something a caller needs to be able to see
+        # rather than discover by getting a 503 mid-conversation.
+        "groq_proxy_active": bool(_groq_key()),
         "stt": "Google STT / speech_recognition (free, no key)",
         "tts": "Microsoft Edge Neural TTS (en-GB-RyanNeural / hi-IN-SwaraNeural)",
         "cost": "₹0 / permanent free",
@@ -384,6 +388,164 @@ def api_chat():
         "frame_age_seconds": _frame_age_seconds(),
         **_tts_fields(reply, lang),
     })
+
+
+# --------------------------------------------------------------- Groq proxy
+# The Android app used to carry a Groq API key in its own source, obfuscated by
+# storing it backwards and calling .reversed() on it at runtime. That key shipped
+# inside every APK the pipeline published, and the repository's own secret regex
+# could not see it because the stored text does not look like a key. These two
+# routes exist so a phone never needs one: the key stays in the gateway's
+# environment, where it was already being read for transcription.
+GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+GROQ_TIMEOUT_SECONDS = 12.0
+LLM_MODELS = ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
+
+
+def _groq_key() -> str:
+    return os.getenv("GROQ_API_KEY", "").strip()
+
+
+@app.route("/api/llm", methods=["POST"])
+def api_llm():
+    """Forward a conversation to Groq. The key stays on this machine.
+
+    The request body carries the system prompt, the recent turns and the new
+    prompt, so the phone keeps deciding what BlindSight is like and the gateway
+    only holds the credential. The response mirrors Groq's own shape, so the
+    caller parses choices[0].message.content exactly as it already did.
+    """
+    data = request.get_json(silent=True) or {}
+    system = str(data.get("system", "")).strip()
+    prompt = str(data.get("prompt", "")).strip()
+    history = data.get("history") or []
+    if not isinstance(history, list):
+        history = []
+    model = str(data.get("model", "")).strip()
+
+    if not prompt:
+        return jsonify({"error": "missing prompt"}), 400
+    # Validate the request before reporting on the credentials: a caller whose
+    # prompt is too large should be told that, whatever the gateway has in .env.
+    if len(prompt) > 4000 or len(system) > 12000:
+        return jsonify({"error": "prompt too long"}), 413
+    if not _groq_key():
+        # Say what is actually wrong. A 500 here would send someone looking for
+        # a network fault when the real fix is one line in the gateway's .env.
+        return jsonify({
+            "error": "no_groq_key",
+            "detail": ("The gateway has no GROQ_API_KEY, so it cannot ask the model "
+                       "for you. Set it in the gateway's .env, or enter your own key "
+                       "in the app's settings."),
+        }), 503
+
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    for turn in history[-8:]:
+        if not isinstance(turn, dict):
+            continue
+        role = turn.get("role")
+        content = str(turn.get("content", "")).strip()
+        if role in ("user", "assistant") and content:
+            messages.append({"role": role, "content": content})
+    messages.append({"role": "user", "content": prompt})
+
+    # Imported this late on purpose. `requests` is a jarvis_voice dependency, not
+    # a server.py one, and a gateway with no key configured must still be able to
+    # answer 503 on a machine where it is not installed.
+    import requests
+
+    models = [model] if model in LLM_MODELS else list(LLM_MODELS)
+    last_error = "no reply"
+    for candidate in models:
+        try:
+            resp = requests.post(
+                GROQ_CHAT_URL,
+                headers={
+                    "Authorization": "Bearer " + _groq_key(),
+                    "Content-Type": "application/json",
+                    "User-Agent": "BlindSight-Gateway/1.0",
+                },
+                json={
+                    "model": candidate,
+                    "messages": messages,
+                    "temperature": 0.7,
+                    "max_tokens": 600,
+                },
+                timeout=GROQ_TIMEOUT_SECONDS,
+            )
+        except requests.RequestException as exc:
+            last_error = "could not reach Groq: " + str(exc)
+            continue
+        if resp.status_code != 200:
+            last_error = "Groq answered " + str(resp.status_code)
+            continue
+        try:
+            choices = resp.json().get("choices") or []
+            content = str((choices[0].get("message") or {}).get("content", "")).strip()
+        except (ValueError, AttributeError, IndexError):
+            content = ""
+        if content:
+            return jsonify({
+                "choices": [{"message": {"role": "assistant", "content": content}}],
+                "model": candidate,
+                "proxied": True,
+            })
+        last_error = "Groq returned an empty reply"
+
+    # The caller falls back to its own offline answers on any non-200, so this
+    # must not look like success.
+    return jsonify({"error": "llm_failed", "detail": last_error}), 502
+
+
+@app.route("/api/transcribe", methods=["POST"])
+def api_transcribe():
+    """Speech to text on the gateway, so the phone needs no key of its own.
+
+    Raw WAV bytes in the body, language from the query string.
+    """
+    audio = request.get_data()
+    if not audio or len(audio) < 400:
+        return jsonify({"error": "no usable audio in the request body"}), 400
+    if len(audio) > 12 * 1024 * 1024:
+        return jsonify({"error": "audio larger than the 12 MB ceiling"}), 413
+    if not _groq_key():
+        return jsonify({
+            "error": "no_groq_key",
+            "detail": "The gateway has no GROQ_API_KEY, so it cannot transcribe for you.",
+        }), 503
+
+    import requests  # see /api/llm: only needed once there is something to send
+
+    lang = str(request.args.get("lang", "")).strip()
+    form = {"model": "whisper-large-v3-turbo", "response_format": "json"}
+    if lang and not lang.lower().startswith("auto"):
+        form["language"] = lang.split("-")[0]
+
+    try:
+        resp = requests.post(
+            GROQ_TRANSCRIBE_URL,
+            headers={"Authorization": "Bearer " + _groq_key()},
+            files={"file": ("speech.wav", audio, "audio/wav")},
+            data=form,
+            timeout=GROQ_TIMEOUT_SECONDS,
+        )
+    except requests.RequestException as exc:
+        return jsonify({"error": "could not reach Groq", "detail": str(exc)}), 502
+    if resp.status_code != 200:
+        return jsonify({"error": "Groq answered " + str(resp.status_code)}), 502
+    try:
+        text = str(resp.json().get("text", "")).strip()
+    except ValueError:
+        text = ""
+    if not text:
+        # An empty transcription is a real result, not a failure: the caller
+        # decides what to do with silence, and must not be handed an error it
+        # would report as "I could not hear you".
+        return jsonify({"text": "", "empty": True, "proxied": True})
+    return jsonify({"text": text, "empty": False, "proxied": True})
 
 
 @app.route("/api/tts", methods=["GET", "POST"])
