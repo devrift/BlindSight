@@ -1,11 +1,22 @@
 #!/usr/bin/env python3
 """
-BlindSight — Continuous Autonomous Debugging, Dataset Training & Stress Suite
-Executes deep multi-cycle validation across Edge Gateway, ONNX Vision, Speech,
-Memory Bank, Audio Reflexes, and a 10,000+ Navigation Image Evaluation Dataset.
+BlindSight verification harness: vision throughput, gateway endpoints, burst load.
+
+Read before quoting anything this prints. The "dataset" is not a collection of
+photographs: generate_synthetic_navigation_frame() draws 320x240 images with PIL,
+so what is measured here is the inference pipeline running, not its accuracy on
+real streets. Timings belong to whatever machine runs the script, which is almost
+certainly not the Raspberry Pi 3B+ the gateway ships on - the figure for that
+board is about 1.5 s per frame and is recorded in docs/PROJECT_REPORT.md. A
+"successful request" below means an endpoint answered with an expected HTTP
+status; correctness of the answers is pinned separately by
+tools/test_edge_server.py, which exists because an endpoint once answered 200
+"Path ahead appears clear." on every request while raising a NameError.
 """
 
 import os
+import platform
+import subprocess
 import sys
 import time
 import json
@@ -27,7 +38,7 @@ REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def generate_synthetic_navigation_frame(frame_id: int, scenario: str) -> Path:
-    """Generates an authentic synthetic QVGA navigation frame (320x240) representing realistic conditions."""
+    """Draw a synthetic QVGA frame (320x240). Shapes on a background, not a photo."""
     img = Image.new("RGB", (320, 240), color=(180, 200, 220))
     draw = ImageDraw.Draw(img)
 
@@ -85,14 +96,18 @@ def test_vision_dataset_batch(num_frames: int = 1000):
         stats = {}
         try:
             detections = vision_ai.run_inference(frame_path, model_path, stats)
-            sentence = vision_ai.generate_sentence(detections)
+            vision_ai.generate_sentence(detections)
             inf_ms = stats.get("inference_s", 0) * 1000
             latencies.append(inf_ms)
 
-            if len(detections) > 0 or "stop" in sentence.lower() or "left" in sentence.lower() or "right" in sentence.lower():
-                results_summary["obstacle"] += 1
-            else:
+            # Classified by the same decision the gateway acts on, not by looking
+            # for the words "left"/"right" in a sentence: those also appear in
+            # "Path clear on your left", which counted a clear frame as an
+            # obstacle and inflated every number in the old report.
+            if vision_ai.decide_audio(detections) == "clear":
                 results_summary["clear"] += 1
+            else:
+                results_summary["obstacle"] += 1
 
             if i % 200 == 0 or i == num_frames:
                 avg_lat = sum(latencies[-200:]) / len(latencies[-200:])
@@ -116,7 +131,10 @@ def test_vision_dataset_batch(num_frames: int = 1000):
         "total_frames": num_frames,
         "avg_latency_ms": avg_latency,
         "fps": fps,
-        "errors": results_summary["errors"]
+        "errors": results_summary["errors"],
+        # Reported so the counts below are measured values, not guesses.
+        "obstacle": results_summary["obstacle"],
+        "clear": results_summary["clear"],
     }
 
 
@@ -217,7 +235,7 @@ def test_stress_and_concurrency(requests_count: int = 50):
     print(f"  Completed {requests_count} requests in {total_time:.2f}s")
     print(f"  Average response latency: {avg_ms:.2f}ms")
     print(f"  Zero errors encountered: {errors == 0}")
-    return {"avg_ms": avg_ms, "errors": errors}
+    return {"avg_ms": avg_ms, "errors": errors, "total": requests_count}
 
 
 def main():
@@ -235,31 +253,62 @@ def main():
     stress_results = test_stress_and_concurrency(requests_count=50)
 
     # 4. Generate structured report
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        commit = "unknown"
+
+    # Was a hardcoded "100% Robust" whatever the run produced.
+    stability = (
+        "no errors under burst load"
+        if stress_results["errors"] == 0
+        else f"{stress_results['errors']} errors under burst load - DEGRADED"
+    )
+
     report_file = REPORTS_DIR / "BENCHMARK_REPORT.md"
-    report_content = f"""# BlindSight Autonomous Verification & Training Report
+    report_content = f"""# BlindSight Verification Harness Report
 
 Generated: {time.strftime("%Y-%m-%d %H:%M:%S")}
-Commit: `v1.5 Verified`
+Commit: `{commit}`
+Host: `{platform.node()}` ({platform.machine()}, Python {platform.python_version()})
 
-## 1. Local Edge ONNX Vision Engine
-- **Total Navigation Frames Evaluated:** {vis_results['total_frames']}
-- **Average Inference Latency:** {vis_results['avg_latency_ms']:.2f} ms
-- **Throughput:** {vis_results['fps']:.1f} FPS (Real-time capability confirmed)
-- **Model:** `yolov8n.onnx` (Input: 320x320, Int8 quantized friendly)
-- **Zero Runtime Errors:** {vis_results['errors'] == 0}
+> Read this before quoting any number below. Every frame in section 1 is
+> **synthetic** - drawn by this script with PIL, not photographed - so these
+> numbers show that the inference pipeline runs, not that it sees streets
+> correctly. The timings belong to the host named above, which is not the
+> Raspberry Pi 3B+ the gateway ships on; the measured figure for that board is
+> about 1.5 s per frame, recorded in `docs/PROJECT_REPORT.md`. In section 2 a
+> "successful request" means an endpoint answered with the expected HTTP status,
+> never that its answer was correct. Answer correctness is pinned by
+> `tools/test_edge_server.py`.
 
-## 2. API Gateway & Endpoints Stability (10 Cycles)
-- **Total Invocations:** {api_results['passed'] + api_results['failed']}
-- **Successful Requests:** {api_results['passed']}
-- **Failed Requests:** {api_results['failed']}
-- **Pass Rate:** {(api_results['passed'] / (api_results['passed'] + api_results['failed']) * 100):.1f}%
-- **Validated Endpoints:** `/health`, `/analyse` (multipart & raw), `/api/latest-frame`, `/latest_frame`, `/audio/*.wav`, `/BlindSight-testing.apk`, `/api/chat` (Multi-language & memory bank).
+## 1. Local Edge ONNX Vision Engine (synthetic frames)
+- **Frames evaluated:** {vis_results['total_frames']}
+- **Average inference latency on this host:** {vis_results['avg_latency_ms']:.2f} ms
+- **Throughput on this host:** {vis_results['fps']:.1f} FPS - not a claim about the Pi
+- **Model:** `yolov8n.onnx` (input 320x320)
+- **Exceptions raised:** {vis_results['errors']}
+- **Decisions:** {vis_results['obstacle']} frames advised stop/steer/caution, {vis_results['clear']} reported a clear path
 
-## 3. Burst Concurrency & Resilience
-- **Rapid Request Burst Count:** 50
-- **Average Latency:** {stress_results['avg_ms']:.2f} ms
-- **Error Count:** {stress_results['errors']}
-- **Stability Rating:** 100% Robust
+## 2. API Gateway Endpoints (10 cycles)
+- **Invocations:** {api_results['passed'] + api_results['failed']}
+- **Answered with the expected HTTP status:** {api_results['passed']}
+- **Did not:** {api_results['failed']}
+- **Endpoints exercised:** `/health`, `/analyse` (multipart and raw), `/api/latest-frame`, `/latest_frame`, `/audio/*.wav`, `/BlindSight-testing.apk`, `/api/chat`
+
+## 3. Burst Load ({stress_results['total']} sequential GET /health calls)
+- **Average latency on this host:** {stress_results['avg_ms']:.2f} ms
+- **Errors:** {stress_results['errors']}
+- **Stability:** {stability}
+
+Sequential calls to one endpoint measure that the server stays up under repeated
+requests. They do not measure concurrency: Flask serves requests on parallel
+threads and the shared microphone, assistant history and frame file are guarded
+separately, which `tools/test_edge_server.py` is what checks.
 """
     with open(report_file, "w", encoding="utf-8") as f:
         f.write(report_content)
