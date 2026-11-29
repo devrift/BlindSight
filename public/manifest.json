@@ -1,7 +1,7 @@
 {
   "name": "BlindSight AI Companion",
   "short_name": "BlindSight",
-  "start_url": "/",
+  "start_url": "/app.html",
   "scope": "/",
   "display": "standalone",
   "background_color": "#05070c",
@@ -33,5 +33,6 @@
       "type": "image/svg+xml",
       "purpose": "any"
     }
-  ]
+  ],
+  "id": "/app.html"
 }
