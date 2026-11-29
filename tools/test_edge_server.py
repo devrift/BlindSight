@@ -562,6 +562,14 @@ def main() -> int:
     # carried the same forbidden phrases plus an invented battery reading, and
     # nothing looked at it. Every file that can answer a user is listed here, so
     # a fourth brain cannot appear unscanned.
+    #
+    # "Can answer" is about capability, not about what the deployed web app does
+    # today. A cross-file reachability pass finds neither assistantBrain.ts nor
+    # companionState.ts reachable from App.tsx: the only caller of
+    # AssistantBrain.answer is VisionAiService.askCompanion, which nothing calls.
+    # So for those two this scan is preventive - it stops a fabricated assurance
+    # being written into a file that is one wiring change away from being spoken
+    # - and it is not evidence that either brain currently runs. See Appendix E.
     brains = {
         "Pi gateway brain": EDGE_DIR / "jarvis_voice.py",
         "web brain": REPO_ROOT / "src" / "services" / "assistantBrain.ts",
@@ -963,6 +971,54 @@ def main() -> int:
               and "signed with a different key" in view_model_text)
         check("the signing conflict is not announced on every launch",
               "if (!silent)" in view_model_text)
+
+    # ------------------------------------------------- web app: honest failures
+    # The deployed web app has no AI key, and cannot get one: nothing in src calls
+    # the key setters, there is no key field in the UI, and Vercel has no
+    # VITE_GROQ_API_KEY (which would be inlined into the public bundle - the exact
+    # exposure removed from the Android app). So describeScene and queryGroqDirect
+    # return null on every request. handleQuery used to answer "Sorry, I'm not
+    # clear. Can you speak again?", blaming the user for an unavailable service -
+    # the same shape as blaming the network for a signature mismatch.
+    app_tsx = REPO_ROOT / "src" / "App.tsx"
+    vision_ai = REPO_ROOT / "src" / "services" / "visionAi.ts"
+    audio_service = REPO_ROOT / "src" / "services" / "audioService.ts"
+    for label, path in (("App.tsx", app_tsx), ("visionAi.ts", vision_ai),
+                        ("audioService.ts", audio_service)):
+        assert path.is_file(), f"{label} is missing - web honesty checks cannot run"
+    app_text = app_tsx.read_text()
+    vision_text = vision_ai.read_text()
+    audio_text = audio_service.read_text()
+
+    check("an unavailable AI service is never reported as unclear speech",
+          "not clear. Can you speak again" not in app_text)
+    check("the app distinguishes a missing key from a failed request",
+          "keyAvailability" in vision_text and "keyAvailability()" in app_text)
+    check("a missing key is reported as nothing having been sent",
+          "no AI key set" in app_text and "Nothing was sent anywhere" in app_text)
+    check("a thrown request reports the request failing, not the user mumbling",
+          "could not be sent" in app_text)
+    check("the failure reply is spoken in the user's language, not forced English",
+          re.search(r"fallbackMsg,\s*\n\s*detectedLang,", app_text) is not None)
+
+    # Dead-code regression guards. 16 of audioService's 27 static methods were
+    # unreachable from any caller; the first removal pass also deleted the class
+    # closing brace and the module-level initVoices() call along with the last
+    # dead method, which only tsc caught. Pin both facts so neither returns.
+    removed_audio = ["triggerHardwareMic", "speakGatewayText", "recordVoiceAdaptive",
+                     "recordWav", "encodeWAV", "sendVoiceToJarvis",
+                     "sendVoiceToGateway", "openMicAnalytics", "stopMicAnalytics",
+                     "speechRecently", "isSpeechRecognitionSupported",
+                     "getAvailableVoices", "speakWithSvara", "setSvaraUrl",
+                     "getSvaraUrl", "setSvaraEnabled", "isSvaraEnabled"]
+    leftovers = [n for n in removed_audio
+                 if re.search(rf"\b{n}\b", audio_text + app_text + vision_text)]
+    check("the unreachable web audio methods stay removed", not leftovers,
+          f"still referenced: {leftovers}")
+    check("voice initialisation still runs at module load",
+          re.search(r"^AudioService\.initVoices\(\);", audio_text, re.MULTILINE) is not None)
+    check("the web app never POSTs speech to a localhost-only TTS server",
+          "localhost:8000" not in audio_text)
 
     # ---------------------------------------------------------------- report
     failures = [r for r in RESULTS if not r[1].startswith("PASS")]

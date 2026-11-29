@@ -53,6 +53,24 @@ export class VisionAiService {
   }
 
   /**
+   * Whether any key is available at all, so a caller can tell "nothing was ever
+   * sent" apart from "the service was asked and returned nothing".
+   *
+   * Both direct paths below return null immediately when their key is blank, and
+   * in this web app that is the normal state: the two setters above have no
+   * caller anywhere in src, there is no key-entry field in the UI, and the
+   * deployed build has no VITE_GROQ_API_KEY - Vercel inlines that into the public
+   * bundle, which is exactly where a key must not live. So a null reply here is
+   * almost never the user mumbling, and reporting it as such sends them back to
+   * repeat a question that could not have been answered.
+   */
+  static keyAvailability(): 'gemini' | 'groq' | 'none' {
+    if (this.getGeminiApiKey()) return 'gemini';
+    if (this.getGroqApiKey()) return 'groq';
+    return 'none';
+  }
+
+  /**
    * Describes visual scene using Gemini multimodal vision with Groq fallback
    */
   static async describeScene(imageDataUrl: string, langCode: LanguageCode, customPrompt?: string): Promise<string | null> {
