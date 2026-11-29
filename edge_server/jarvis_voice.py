@@ -742,7 +742,14 @@ class JarvisVoiceAssistant:
 
         # 5. Mobility & Safety Advice
         if any(k in norm for k in ["can i walk", "is it safe", "guide me", "how to walk"]):
-            return "Path ahead is actively monitored by your smart glasses reflex sensors. Walk forward with steady steps." if lang == "en" else "आपके स्मार्ट चश्मे के सेंसर आगे के रास्ते पर नज़र रखे हुए हैं। स्थिर कदमों से आगे बढ़ें।"
+            # The gateway cannot know whether any glasses are connected, so it
+            # must not promise that the path "is actively monitored".
+            return ("Your glasses warn you on their own, without this server: stop under 25 centimetres, "
+                    "steer under 45, and proceed carefully within about a metre. I cannot see the path from here, "
+                    "so move at your own pace."
+                    if lang == "en" else
+                    "आपका चश्मा इस सर्वर के बिना भी चेतावनी देता है: 25 सेंटीमीटर से कम पर रुकें, 45 से कम पर मुड़ें, "
+                    "और लगभग एक मीटर के भीतर सावधानी से बढ़ें। मैं यहाँ से रास्ता नहीं देख सकता, इसलिए अपनी गति से चलें।")
 
         # 6. General Knowledge & Facts
         if "capital of india" in norm or "bharat ki rajdhani" in norm:

@@ -73,15 +73,20 @@ export class AssistantBrain {
     if (this.containsAny(clean, ['what is blindsight', 'about blindsight'])) {
       return langCode === 'hi'
         ? 'ब्लाइंडसाइट एक बुद्धिमान स्मार्ट ग्लास प्रणाली है जो दृष्टिबाधित व्यक्तियों को स्वतंत्र रूप से नेविगेट करने में मदद करती है। यह पराश्रव्य (अल्ट्रासोनिक) बाधा संसूचन, कंप्यूटर विज़न और वॉयस असिस्टेंट का उपयोग करती है।'
-        : 'BlindSight is an intelligent assistive smart glasses system designed by Lavyansh and Agastaya Verma. It combines ultrasonic echolocation to alert you of obstacles up to 2 meters ahead with computer vision and voice-first interaction.';
+        : // Corrected against the real hardware: three VL53L0X laser time-of-flight
+        // sensors (about 1.2 m indoors), not ultrasonic echolocation, and not
+        // "2 meters" - a number nothing in the system ever measured.
+        'BlindSight is an assistive smart glasses system designed by Aagastaya Verma and Lavyansh Verma. Three laser distance sensors measure obstacles about a metre ahead, a camera adds scene description, and everything is spoken rather than shown.';
     }
 
     if (this.containsAny(clean, ['how does echolocation work', 'how do ultrasonic sensors work', 'how does reflex work'])) {
-      return 'BlindSight sends ultrasonic high-frequency sound pulses that bounce off physical objects. By timing the return echo, the sensor measures exact distance and pulses the haptic motor so you know when an obstacle is near.';
+      // The glasses measure with laser time-of-flight, not sound pulses, and
+      // they have no haptic motor - the phone vibrates and speaks instead.
+      return 'Each sensor fires an invisible infrared laser pulse and times how long the light takes to bounce back, which gives the distance in centimetres. Three narrow beams cover left, centre and right. Under 25 centimetres it says stop, under 45 it tells you which way to steer, and under about a metre it says proceed carefully. Your phone speaks the warning and vibrates.';
     }
 
     if (this.containsAny(clean, ['what can you do', 'features', 'how to use', 'help me', 'commands'])) {
-      return 'I can do many things for you: 1. Monitor obstacles through your glasses. 2. Remember items for you—just say: remember my keys are on the shelf. 3. Describe camera scenes. 4. Calculate numbers, tell time, and answer questions. 5. Speak in English, Hindi, and 5 other languages.';
+      return 'I can do many things for you: 1. Report obstacles measured by your glasses. 2. Remember items for you—just say: remember my keys are on the shelf. 3. Describe camera scenes. 4. Calculate numbers, tell time, and answer questions. 5. Reply in English, Hindi, Punjabi or Bengali.';
     }
 
     // 8. Jokes & Entertainment
@@ -98,7 +103,9 @@ export class AssistantBrain {
 
     // 9. Navigation Advice & Safety
     if (this.containsAny(clean, ['can i walk', 'is it safe', 'guide me', 'navigation tips', 'how do i walk', 'is path clear'])) {
-      return 'Keep your head level and proceed with steady steps. Your glasses reflex sensors will alert you if any obstacle comes within 2 meters.';
+      // Honest range: the reflex bands act from about 1 m, not 2 m, and the
+      // sensors cannot promise coverage the hardware does not have.
+      return 'Keep your head level and proceed at your own pace. Your glasses warn you from about one metre, tell you which way to steer under 45 centimetres, and say stop under 25 centimetres. They work without any network.';
     }
 
     // 10. General Knowledge Quick Answers
