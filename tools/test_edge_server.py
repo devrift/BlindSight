@@ -39,6 +39,7 @@ import inspect
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -946,6 +947,46 @@ def main() -> int:
         normalised = writer.build_payload(apk_signing_sha256=good, **base)
         check("a valid fingerprint is published",
               normalised.get("apkSigningSha256", "") != "", str(normalised)[:60])
+
+        # Now run the workflow's OWN extraction pipeline against synthetic keytool
+        # output, with keytool stubbed. That step only executes on main, so a
+        # parsing bug in it is invisible until an APK ships without the field -
+        # and it had exactly one: awk -F': *' splits on every colon, including the
+        # ones inside the fingerprint, so $2 was "00". The validator rejected it,
+        # the field was omitted, and that looked like the intended tolerance for an
+        # unreadable certificate, so nothing complained. Testing the shipped text
+        # rather than a copy of it is the only way to catch that before publish.
+        workflow = REPO_ROOT / ".github" / "workflows" / "android.yml"
+        assert workflow.is_file(), "android.yml is missing"
+        pipeline_match = re.search(r'SIGNING="\$\((.*?)\)"', workflow.read_text(), re.DOTALL)
+        check("the workflow still extracts the APK signing fingerprint",
+              pipeline_match is not None)
+        if pipeline_match is not None:
+            pairs = [f"{i:02X}" for i in range(32)]
+            # The SHA1 line and the SHA256withRSA line are both decoys: an
+            # extraction that is not anchored to the fingerprint line grabs one.
+            fixture = ("Certificate fingerprints:\n"
+                       f"\t SHA1: {':'.join(pairs[:20])}\n"
+                       f"\t SHA256: {':'.join(pairs)}\n"
+                       "Signature algorithm name: SHA256withRSA\n")
+            with tempfile.TemporaryDirectory() as stub_dir:
+                stub = Path(stub_dir) / "keytool"
+                stub.write_text('#!/bin/sh\nprintf "%s" "$FIXTURE"\n')
+                stub.chmod(0o755)
+                env = dict(os.environ)
+                env["PATH"] = f"{stub_dir}{os.pathsep}{env.get('PATH', '')}"
+                env["FIXTURE"] = fixture
+                # check=False on purpose: whatever the pipeline printed is the
+                # evidence, and raising here would hide a malformed extraction
+                # behind a Python traceback instead of reporting it as a failure.
+                extracted = subprocess.run(
+                    ["bash", "-c", pipeline_match.group(1)],
+                    capture_output=True, text=True, env=env, timeout=30,
+                    check=False,
+                ).stdout.strip()
+            check("the shipped keytool pipeline yields a usable fingerprint",
+                  writer.normalise_fingerprint(extracted) == ":".join(pairs),
+                  f"extracted {extracted!r}")
 
     update_helper = (REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
                      / "service" / "AppUpdateHelper.kt")

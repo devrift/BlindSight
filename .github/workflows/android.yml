@@ -131,12 +131,24 @@ jobs:
           # refusing. Tolerant on purpose: if keytool cannot read the scheme,
           # SIGNING stays empty, the field is omitted, and the app falls back to
           # the post-download check it already had. Never a guessed value.
+          # sed, not awk -F': *'. That field separator splits on EVERY colon,
+          # including the ones inside the fingerprint, so '$2' was "00" - two hex
+          # digits out of sixty-four. The validator then rejected it, the field
+          # was omitted, and the app went on downloading 23 MB before refusing,
+          # which is exactly what this step exists to prevent. The omission looked
+          # like the intended tolerance for an unreadable certificate, so nothing
+          # downstream complained: tolerance that silently absorbs a parsing bug
+          # is not tolerance. tools/test_edge_server.py now runs this pipeline
+          # against synthetic keytool output and requires a real fingerprint out.
           SIGNING="$(keytool -printcert -jarfile public/BlindSight-testing.apk 2>/dev/null \
-            | awk -F': *' '/SHA256:/ {print $2; exit}' || true)"
+            | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -1 || true)"
           if [ -n "$SIGNING" ]; then
             echo "APK signing certificate SHA256: $SIGNING"
           else
             echo "::warning::Could not read the APK signing certificate; version.json will omit apkSigningSha256 and the app falls back to its post-download check."
+            # Show what keytool actually printed, so the next parsing bug is
+            # diagnosable from the annotations instead of invisible.
+            echo "::warning::keytool output was: $(keytool -printcert -jarfile public/BlindSight-testing.apk 2>&1 | grep -i -m3 'sha256\|not a signed\|exception' || echo '<empty>')"
           fi
           python tools/write_version_json.py \
             --apk public/BlindSight-testing.apk \
