@@ -72,6 +72,23 @@ class CompanionRepository(private val context: Context) {
         loadHistory()
     }
 
+    // The secrets Gradle plugin inlines .env values raw into BuildConfig.java, so
+    // an empty value does not even compile. Every key therefore carries a
+    // placeholder in .env.example, and a placeholder must never be mistaken for a
+    // credential: before this, getGeminiApiKey() could hand a caller the literal
+    // string "default" and the app would send it as a Bearer token.
+    private fun buildConfigKey(name: String): String {
+        val raw = try {
+            val field = Class.forName("com.example.BuildConfig").getField(name)
+            (field.get(null) as? String) ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+        val value = raw.trim()
+        val placeholders = setOf("", "none", "default", "\"\"", "\"\"\"\"")
+        return if (value.lowercase() in placeholders) "" else value
+    }
+
     // --- Gemini API Key Access ---
     fun getGeminiApiKey(): String {
         val saved = prefs.getString("gemini_api_key", "") ?: ""
@@ -81,13 +98,7 @@ class CompanionRepository(private val context: Context) {
         // second real key was stored here backwards and reversed at runtime.
         // Blank means "not configured", and queryGemini already returns null on
         // a blank key, which sends the caller to its offline answers.
-        return try {
-            val buildConfigClass = Class.forName("com.example.BuildConfig")
-            val field = buildConfigClass.getField("GEMINI_API_KEY")
-            ((field.get(null) as? String) ?: "").trim()
-        } catch (e: Exception) {
-            ""
-        }
+        return buildConfigKey("GEMINI_API_KEY")
     }
 
     fun setGeminiApiKey(key: String) {
@@ -110,12 +121,7 @@ class CompanionRepository(private val context: Context) {
         // means "no key", and the callers ask the gateway instead - see
         // queryGroqViaGateway(). The gateway holds the key in its own
         // environment, so a phone never has to.
-        return try {
-            val field = Class.forName("com.example.BuildConfig").getField("GROQ_API_KEY")
-            ((field.get(null) as? String) ?: "").trim()
-        } catch (_: Throwable) {
-            ""
-        }
+        return buildConfigKey("GROQ_API_KEY")
     }
 
     fun setGroqApiKey(key: String) {

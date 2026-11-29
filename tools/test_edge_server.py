@@ -851,6 +851,49 @@ def main() -> int:
                 f"advertised {version_doc.get('apkSha256')} real {digest.hexdigest()}",
             )
 
+    # -------------------------------------------- BuildConfig key placeholders
+    # The secrets Gradle plugin inlines .env values RAW into BuildConfig.java, so
+    # an empty value generates `public static final String X = ;` and the `apk`
+    # job fails in javac with "illegal start of expression" - four minutes of
+    # Gradle to discover something a text check settles instantly. Emptying the
+    # Gemini placeholders did exactly that.
+    env_example = REPO_ROOT / ".env.example"
+    check(".env.example exists", env_example.is_file())
+    if env_example.is_file():
+        entries = []
+        for line in env_example.read_text().splitlines():
+            text = line.strip()
+            if not text or text.startswith("#") or "=" not in text:
+                continue
+            key, _, value = text.partition("=")
+            entries.append((key.strip(), value.strip()))
+        check(".env.example declares the keys the app reads",
+              any(k == "GROQ_API_KEY" for k, _ in entries)
+              and any(k == "GEMINI_API_KEY" for k, _ in entries))
+        for key, value in entries:
+            check(
+                f".env.example gives {key} a value javac can compile",
+                value != "",
+                "an empty value becomes `= ;` in BuildConfig.java",
+            )
+
+    repo_kt = (REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
+               / "data" / "repository" / "CompanionRepository.kt")
+    if repo_kt.is_file():
+        kotlin = repo_kt.read_text()
+        # A placeholder is not a credential. Without this filter the app happily
+        # sends the literal string "default" as a Bearer token.
+        check("a placeholder BuildConfig value is filtered, not used as a key",
+              "buildConfigKey" in kotlin
+              and '"none"' in kotlin and '"default"' in kotlin)
+        # Two real keys were once hardcoded here as backwards literals reversed
+        # at runtime. tools/check_secrets.py scans the whole tree for them; this
+        # pins the shape of the mistake in the one file it happened in.
+        check("no hardcoded key getter survives in the repository class",
+              not re.search(r"\bprivate fun default[A-Za-z]*Key\(", kotlin))
+        check("nothing in the app reverses a string literal into a credential",
+              '".reversed()' not in kotlin)
+
     # ---------------------------------------------------------------- report
     failures = [r for r in RESULTS if not r[1].startswith("PASS")]
     for name, outcome in RESULTS:
