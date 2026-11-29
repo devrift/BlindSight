@@ -405,10 +405,19 @@ class LocationWeatherHelper(private val context: Context) : LocationListener, Se
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(body)
                 val cw = json.optJSONObject("current_weather")
-                if (cw != null) {
-                    val temp = cw.optDouble("temperature", 22.0)
-                    val code = cw.optInt("weathercode", 0)
-                    val wind = cw.optDouble("windspeed", 5.0)
+                // No invented readings. These three used to default to 22.0 C,
+                // weather code 0 - which decodes to "clear and sunny sky" - and
+                // 5 km/h of wind, so a response missing those fields produced a
+                // confident forecast that came from nowhere. A missing windspeed
+                // stays NaN and is left out of the sentence entirely.
+                if (cw != null && cw.has("temperature") && cw.has("weathercode")) {
+                    val temp = cw.optDouble("temperature", Double.NaN)
+                    val code = cw.optInt("weathercode")
+                    val wind = if (cw.has("windspeed")) {
+                        cw.optDouble("windspeed", Double.NaN)
+                    } else {
+                        Double.NaN
+                    }
 
                     val data = WeatherData(
                         temperatureC = temp,
@@ -420,6 +429,8 @@ class LocationWeatherHelper(private val context: Context) : LocationListener, Se
                     )
                     cachedWeather = data
                     return@withContext data
+                } else if (cw != null) {
+                    Log.w(tag, "Weather response had no usable temperature or code; not inventing one")
                 }
             }
         } catch (e: Exception) {
@@ -441,7 +452,7 @@ class LocationWeatherHelper(private val context: Context) : LocationListener, Se
             71, 73, 75 -> if (lang == SupportedLanguage.HINDI) "बर्फबारी" else "snow"
             80, 81, 82 -> if (lang == SupportedLanguage.HINDI) "तेज बारिश की बौछारें" else "rain showers"
             95, 96, 99 -> if (lang == SupportedLanguage.HINDI) "गरज के साथ तूफान" else "thunderstorm"
-            else -> if (lang == SupportedLanguage.HINDI) "सुहाना मौसम" else "pleasant weather"
+            else -> if (lang == SupportedLanguage.HINDI) "मौसम की ऐसी स्थिति जिसे मैं पहचान नहीं पाया (कोड $code)" else "a weather condition I could not classify (code $code)"
         }
     }
 
@@ -462,11 +473,33 @@ class LocationWeatherHelper(private val context: Context) : LocationListener, Se
         val tempF = Math.round((weather.temperatureC * 9 / 5) + 32).toInt()
         val desc = decodeWeatherCode(weather.weatherCode, lang)
         val wind = Math.round(weather.windSpeed).toInt()
+        val hasWind = !weather.windSpeed.isNaN()
+        // fetchCurrentWeather falls back to the cache when the network fails,
+        // so a reading can be older than the cache window. Calling a stale
+        // number 'currently' is the same lie as inventing one.
+        val ageMs = System.currentTimeMillis() - weather.timestamp
+        val stale = ageMs > cacheTtlMs
+        val ageMinutes = (ageMs / 60_000L).coerceAtLeast(1L)
 
         return if (lang == SupportedLanguage.HINDI) {
-            "वर्तमान में ${weather.cityName} में तापमान $tempC डिग्री सेल्सियस है और $desc है।"
+            val hindiWind = if (hasWind) " हवा लगभग $wind किलोमीटर प्रति घंटा।" else ""
+            if (stale) {
+                "${weather.cityName} के लिए मेरी अंतिम जानकारी लगभग $ageMinutes मिनट पुरानी है: " +
+                    "तापमान $tempC डिग्री सेल्सियस और $desc।$hindiWind " +
+                    "मैं इसे ताज़ा नहीं कर पाया।"
+            } else {
+                "वर्तमान में ${weather.cityName} में तापमान $tempC डिग्री सेल्सियस है और $desc है।$hindiWind"
+            }
         } else {
-            "It is currently $tempC°C ($tempF°F) and $desc in ${weather.cityName}, with wind around $wind kilometers per hour."
+            val windClause = if (hasWind) ", with wind around $wind kilometers per hour" else ""
+            if (stale) {
+                "My last reading for ${weather.cityName} is about $ageMinutes minutes old: " +
+                    "$tempC degrees Celsius, that is $tempF Fahrenheit, and $desc$windClause. " +
+                    "I could not refresh it."
+            } else {
+                "It is currently $tempC degrees Celsius, that is $tempF Fahrenheit, " +
+                    "and $desc in ${weather.cityName}$windClause."
+            }
         }
     }
 
