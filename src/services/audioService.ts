@@ -794,9 +794,16 @@ export class AudioService {
       if (resp.ok) {
         const data = await resp.json();
         if (data.ok) {
+          const spokenReply = String(data.reply || '');
           if (data.tts_url) {
             if (onStart) onStart();
             this.playAudioClip(data.tts_url, onEnd);
+          } else if (spokenReply) {
+            // A long reply is no longer offered as a GET URL: the gateway only
+            // puts short answers in a query string, because a whole answer
+            // percent-encoded is a multi-kilobyte URL that gets rejected and
+            // ends up in server logs. Send the text in the body instead.
+            await this.speakGatewayText(spokenReply, lang, onStart, onEnd);
           } else if (onEnd) {
             onEnd();
           }
@@ -807,6 +814,60 @@ export class AudioService {
       console.warn('triggerHardwareMic error:', e);
     }
     return { transcript: '', reply: '', success: false };
+  }
+
+  /**
+   * Speak text through the gateway's TTS route by POSTing it.
+   *
+   * The GET form (/api/tts?text=...) only suits a short answer; this keeps long
+   * replies out of the URL entirely. Calls onEnd exactly once either way, so the
+   * interface never appears stuck in the "speaking" state.
+   */
+  static async speakGatewayText(
+    text: string,
+    lang = 'en',
+    onStart?: () => void,
+    onEnd?: () => void
+  ): Promise<boolean> {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (onEnd) onEnd();
+    };
+
+    if (!text.trim()) {
+      finish();
+      return false;
+    }
+
+    try {
+      const resp = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, lang })
+      });
+      if (!resp.ok) {
+        finish();
+        return false;
+      }
+      const blob = await resp.blob();
+      if (!blob.size) {
+        finish();
+        return false;
+      }
+      const blobUrl = URL.createObjectURL(blob);
+      if (onStart) onStart();
+      this.playAudioClip(blobUrl, () => {
+        URL.revokeObjectURL(blobUrl);
+        finish();
+      });
+      return true;
+    } catch (e) {
+      console.warn('speakGatewayText error:', e);
+      finish();
+      return false;
+    }
   }
 
   // --- Round-trip Gateway Audio (/api/voice) ---

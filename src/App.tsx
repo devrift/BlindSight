@@ -36,7 +36,12 @@ export const App: React.FC = () => {
   const [isDarkMode, setIsDarkMode] = useState<boolean>(true);
   const [currentLang, setCurrentLang] = useState<LanguageCode>('en');
   const [isCameraActive, setIsCameraActive] = useState<boolean>(true);
-  const [isGlassesConnected, setIsGlassesConnected] = useState<boolean>(false);
+  // Real edge-gateway liveness, polled from the Pi's own /api/health. The chip
+  // used to read telemetry.isHardwareConnected, which nothing on the web ever
+  // set - so it announced "Glasses Disconnected" forever, true or not.
+  const [edgeLink, setEdgeLink] = useState<'unknown' | 'live' | 'nofeed' | 'offline'>('unknown');
+  const [edgeFrameAge, setEdgeFrameAge] = useState<number>(-1);
+  const isGlassesConnected = edgeLink === 'live';
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
   const [isEdgeCamOpen, setIsEdgeCamOpen] = useState(false);
   const [aiResponse, setAiResponse] = useState<string>(
@@ -59,7 +64,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     ReflexService.init();
     const unsub = ReflexService.addListener((telemetry) => {
-      setIsGlassesConnected(!!telemetry.isHardwareConnected);
+      // Only a genuinely measured distance may trigger caution.
       if (telemetry.centerCm > 0 && telemetry.centerCm < 45) {
         setOrbState('caution');
         if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
@@ -70,6 +75,48 @@ export const App: React.FC = () => {
 
     return () => {
       unsub();
+    };
+  }, []);
+
+  // Poll the Pi gateway so the status chip reports something real: whether the
+  // edge server answers and how old the last camera frame is.
+  useEffect(() => {
+    let cancelled = false;
+
+    const probe = async () => {
+      const base =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('blindsight_edge_url')) ||
+        'http://192.168.1.100:5000';
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 4000);
+      try {
+        const res = await fetch(`${base}/api/health`, { cache: 'no-store', signal: ctrl.signal });
+        window.clearTimeout(timer);
+        if (cancelled) return;
+        if (!res.ok) {
+          setEdgeLink('offline');
+          setEdgeFrameAge(-1);
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        const age = typeof data?.frame_age_seconds === 'number' ? data.frame_age_seconds : -1;
+        if (cancelled) return;
+        setEdgeFrameAge(age);
+        setEdgeLink(age >= 0 && age < 60 ? 'live' : 'nofeed');
+      } catch {
+        window.clearTimeout(timer);
+        if (!cancelled) {
+          setEdgeLink('offline');
+          setEdgeFrameAge(-1);
+        }
+      }
+    };
+
+    probe();
+    const id = window.setInterval(probe, 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
     };
   }, []);
 
@@ -450,7 +497,8 @@ export const App: React.FC = () => {
 
     if (!SpeechRecognitionClass) {
       // Spoken, never a visual alert: the user may not be able to see a popup.
-      const unsupported = "This browser cannot listen. Voice input needs Chrome or the BlindSight Android app. Your typed question box still works.";
+      // (There is no typed question box in this app, so never claim one.)
+      const unsupported = "This browser cannot listen. Voice input needs Chrome, or the BlindSight Android app.";
       setStatusSubtitle(unsupported);
       setAiResponse(unsupported);
       setOrbState('idle');
@@ -662,9 +710,17 @@ export const App: React.FC = () => {
           {/* Glasses Connection Chip */}
           <div
             onClick={() => {
-              const report = isGlassesConnected
-                ? "Smart glasses are connected and radar reflex is active."
-                : "Smart glasses are disconnected. Mobile back camera fallback is active.";
+              // Honest report of what this page can actually verify. It cannot
+              // see the glasses' radio; it can see the Pi and its frame age. The
+              // glasses use laser time-of-flight sensors, not radar.
+              const report =
+                edgeLink === 'live'
+                  ? `The Pi gateway is live. The last camera frame arrived ${Math.round(edgeFrameAge)} seconds ago. Your laser distance sensors warn you independently of this screen.`
+                  : edgeLink === 'nofeed'
+                  ? 'The Pi gateway answered, but no camera frame has arrived. Check that the glasses camera is powered and on the same network.'
+                  : edgeLink === 'unknown'
+                  ? 'Still checking the Pi gateway.'
+                  : 'Cannot reach the Pi gateway, so there is no camera feed here. The phone camera fallback is active.';
               setAiResponse(report);
               AudioService.speak(report, currentLang);
               triggerHaptic(30);
@@ -690,7 +746,7 @@ export const App: React.FC = () => {
             }}
             role="button"
             tabIndex={0}
-            aria-label="Smart glasses connection chip"
+            aria-label={`Pi gateway status: ${edgeLink === 'live' ? `camera feed live, last frame ${Math.round(edgeFrameAge)} seconds ago` : edgeLink === 'nofeed' ? 'reachable, no camera feed' : edgeLink === 'unknown' ? 'checking' : 'offline'}`}
           >
             <span
               style={{
@@ -700,7 +756,15 @@ export const App: React.FC = () => {
                 backgroundColor: isGlassesConnected ? '#00D2FF' : '#64748B'
               }}
             />
-            <span>{isGlassesConnected ? 'Glasses Connected' : 'Glasses Disconnected'}</span>
+            <span>
+              {edgeLink === 'live'
+                ? `Camera feed live · ${Math.round(edgeFrameAge)}s`
+                : edgeLink === 'nofeed'
+                ? 'Edge reachable · no feed'
+                : edgeLink === 'unknown'
+                ? 'Checking edge…'
+                : 'Edge offline'}
+            </span>
           </div>
 
           {/* Active Sensor Source Chip */}

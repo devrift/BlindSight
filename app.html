@@ -6,6 +6,17 @@
     <title>BlindSight — Ally Voice & Vision Companion</title>
     <meta name="description" content="BlindSight Ally: Expressive AI Voice & Vision Companion for blind and low-vision users." />
     <link rel="icon" type="image/svg+xml" href="/assets/img/icon.svg" />
+    <!-- This page is the app; index.html is the brochure. The manifest was
+         shipped in public/ but nothing linked it, so "Add to Home Screen"
+         produced a plain bookmark with a screenshot icon and no standalone
+         mode - on iPhone, where the PWA is the only option, that is the whole
+         product. -->
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="theme-color" content="#05070c" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="BlindSight" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   </head>
   <body style="margin: 0; padding: 0; background-color: #0B0E14; overflow-x: hidden;">
     <div id="root"></div>

@@ -50,6 +50,7 @@ class Detection:
     box: tuple[float, float, float, float]
     cx_norm: float
     norm_h: float
+    rel_w: float
     sector: str
     proximity: str
 
@@ -205,6 +206,9 @@ def run_inference(image_path: Path, model_path: Path, stats: dict) -> list[Detec
 
         cx_norm = ((b[0] + b[2]) / 2.0) / orig_w
         norm_h = (b[3] - b[1]) / orig_h
+        # Normalised here, where the true frame size is known. Anything
+        # downstream that needs a width must use this instead of inventing one.
+        rel_w = (b[2] - b[0]) / orig_w if orig_w > 0 else 0.0
 
         sector = "left" if cx_norm < 0.35 else ("right" if cx_norm > 0.65 else "center")
         proximity = "immediate" if norm_h > 0.55 else ("near" if norm_h > 0.30 else "distant")
@@ -215,6 +219,7 @@ def run_inference(image_path: Path, model_path: Path, stats: dict) -> list[Detec
             box=(b[0], b[1], b[2], b[3]),
             cx_norm=cx_norm,
             norm_h=norm_h,
+            rel_w=rel_w,
             sector=sector,
             proximity=proximity,
         ))
@@ -224,7 +229,7 @@ def run_inference(image_path: Path, model_path: Path, stats: dict) -> list[Detec
     return detections
 
 
-def generate_sentence(detections: list[Detection], orig_w: float = 320.0, orig_h: float = 240.0) -> str:
+def generate_sentence(detections: list[Detection]) -> str:
     """Produces clear, safety-oriented navigation instructions."""
     if not detections:
         return "Path ahead appears clear."
@@ -241,9 +246,8 @@ def generate_sentence(detections: list[Detection], orig_w: float = 320.0, orig_h
         target = center_hazards[0]
         prefix = f"Warning: {target.label.capitalize()} close ahead." if target.norm_h > 0.55 else f"Caution: {target.label.capitalize()} ahead."
 
-        span = orig_w if orig_w > 0 else 1.0
-        left_density = sum(d.norm_h * ((d.box[2] - d.box[0]) / span) for d in left_hazards)
-        right_density = sum(d.norm_h * ((d.box[2] - d.box[0]) / span) for d in right_hazards)
+        left_density = sum(d.norm_h * d.rel_w for d in left_hazards)
+        right_density = sum(d.norm_h * d.rel_w for d in right_hazards)
 
         if not left_hazards and not right_hazards:
             return f"{prefix} Path clear on your left and right."
@@ -273,6 +277,76 @@ def generate_sentence(detections: list[Detection], orig_w: float = 320.0, orig_h
         return f"{prefix}{l_target.label.capitalize()} on left and {r_target.label} on right. Path ahead is clear."
 
     return "Path ahead appears clear."
+
+
+# Clip names, and what each one actually says (see tools/verify_wav.py, which
+# verifies the spoken text of every clip):
+#   left.wav    "Obstacle ahead. Move left."     -> a command to MOVE LEFT
+#   right.wav   "Obstacle ahead. Move right."    -> a command to MOVE RIGHT
+#   stop.wav    "Stop. Obstacle very close ahead."
+#   careful.wav "Object ahead. Proceed carefully."
+#   clear.wav   "Path clear."
+# The clip therefore names the direction to move towards, never the side the
+# hazard is on. Getting that backwards tells a blind user to step into the
+# obstacle they were just warned about.
+AUDIO_CLIP_FOR = {
+    "stop": "/audio/stop.wav",
+    "left": "/audio/left.wav",
+    "right": "/audio/right.wav",
+    "careful": "/audio/careful.wav",
+    "clear": "/audio/clear.wav",
+}
+
+
+def decide_audio(detections: list[Detection]) -> str:
+    """Pick the clip to play, from the detections rather than from the prose.
+
+    This used to be done in the gateway by searching generate_sentence()'s
+    English output for the words "left" and "right". That happened to work for a
+    hazard straight ahead, because such a sentence names the CLEAR side ("Path
+    clear on your right"), but it was exactly inverted for a hazard to one side,
+    because that sentence names the HAZARD side ("Chair on your left. Path ahead
+    is clear.") and so played "Move left" - steering the user into the chair.
+    Deciding from the structured detections makes the direction unambiguous and
+    keeps working if the wording is ever translated or rephrased.
+
+    Returns a key of AUDIO_CLIP_FOR.
+    """
+    if not detections:
+        return "clear"
+
+    center = [d for d in detections if d.sector == "center"]
+    left = [d for d in detections if d.sector == "left"]
+    right = [d for d in detections if d.sector == "right"]
+
+    # Something large and dead ahead: stop, whatever the flanks look like.
+    if any(d.norm_h > 0.55 for d in center):
+        return "stop"
+
+    if center:
+        # Obstacle ahead but not immediate: send the user to the more open side.
+        if left and not right:
+            return "right"
+        if right and not left:
+            return "left"
+        if left and right:
+            left_density = sum(d.norm_h * d.rel_w for d in left)
+            right_density = sum(d.norm_h * d.rel_w for d in right)
+            if right_density < left_density:
+                return "right"
+            if left_density < right_density:
+                return "left"
+            return "careful"
+        # Nothing on either flank to aim for; do not invent a direction.
+        return "careful"
+
+    # Path ahead is clear, so steer away from whichever flank is blocked.
+    if left and not right:
+        return "right"
+    if right and not left:
+        return "left"
+    # Both flanks blocked, centre open: keep going straight.
+    return "clear"
 
 
 def main() -> int:

@@ -32,7 +32,7 @@ export interface SystemHealth {
   issues: string[];
 }
 
-export type ReflexAlert = 'stop' | 'steer_left' | 'steer_right' | 'careful' | 'clear';
+export type ReflexAlert = 'stop' | 'steer_left' | 'steer_right' | 'careful' | 'clear' | 'unknown';
 
 export interface DiagnosticsLog {
   id: string;

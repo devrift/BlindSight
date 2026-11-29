@@ -10,6 +10,13 @@ try:
 except Exception:
     HAS_EDGE = False
 
+# A Vercel hobby function is killed at 10 s. Streaming a long answer through
+# edge-tts can exceed that, and because the 200 header is already on the wire the
+# client would receive a truncated MP3 that looks complete. Failing at 8 s
+# instead gives a clean error the app can act on - the Android client has a
+# 3.8 s watchdog and falls back to on-device speech either way.
+TTS_TIMEOUT_SECONDS = 8.0
+
 class handler(BaseHTTPRequestHandler):
     def _send_audio(self, audio_bytes):
         self.send_response(200)
@@ -28,14 +35,17 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps({'error': msg}).encode('utf-8'))
 
     def _resolve_voice(self, voice, lang):
+        # One voice per language the product actually ships, matching
+        # SupportedLanguage on Android and LOCKED_LANGUAGES on the web. This map
+        # used to offer Tamil, Telugu, Spanish and French - languages no client
+        # can select - while omitting Punjabi, so a lang=pa request with no
+        # explicit voice was answered in an American English voice reading
+        # Gurmukhi text aloud.
         voice_map = {
             'en': 'en-US-AriaNeural',
             'hi': 'hi-IN-SwaraNeural',
+            'pa': 'pa-IN-OjasNeural',
             'bn': 'bn-IN-TanishaaNeural',
-            'ta': 'ta-IN-PallaviNeural',
-            'te': 'te-IN-ShrutiNeural',
-            'es': 'es-ES-AlvaroNeural',
-            'fr': 'fr-FR-HenriNeural',
             'jarvis': 'en-US-AriaNeural',
             'aria': 'en-US-AriaNeural',
             'guy': 'en-US-GuyNeural',
@@ -68,18 +78,35 @@ class handler(BaseHTTPRequestHandler):
             lang = params.get('lang', ['en'])[0].lower()
 
             if not text:
-                self.send_response(200)
+                # A probe must report the truth. This used to answer 200
+                # "Edge-TTS active" even when the edge_tts import had failed and
+                # every real request was about to raise NameError.
+                healthy = HAS_EDGE
+                self.send_response(200 if healthy else 503)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Access-Control-Allow-Origin', '*')
                 self.end_headers()
-                self.wfile.write(json.dumps({'status': 'BlindSight Edge-TTS active'}).encode('utf-8'))
+                payload = {
+                    'status': 'BlindSight Edge-TTS active' if healthy
+                    else 'edge-tts is not installed in this deployment',
+                    'engine': 'edge-tts' if healthy else None,
+                }
+                self.wfile.write(json.dumps(payload).encode('utf-8'))
+                return
+
+            if not HAS_EDGE:
+                self._send_error(503, "Speech engine unavailable in this deployment")
                 return
 
             selected_voice = self._resolve_voice(voice, lang)
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            audio = loop.run_until_complete(self._generate_audio(text, selected_voice))
-            loop.close()
+            try:
+                audio = asyncio.run(asyncio.wait_for(
+                    self._generate_audio(text, selected_voice),
+                    TTS_TIMEOUT_SECONDS,
+                ))
+            except asyncio.TimeoutError:
+                self._send_error(504, f"Speech generation exceeded {TTS_TIMEOUT_SECONDS:.0f} seconds")
+                return
 
             if audio:
                 self._send_audio(audio)
@@ -125,11 +152,19 @@ class handler(BaseHTTPRequestHandler):
                 self._send_error(400, "Missing 'text' parameter")
                 return
 
+            if not HAS_EDGE:
+                self._send_error(503, "Speech engine unavailable in this deployment")
+                return
+
             selected_voice = self._resolve_voice(voice, lang)
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            audio = loop.run_until_complete(self._generate_audio(text, selected_voice))
-            loop.close()
+            try:
+                audio = asyncio.run(asyncio.wait_for(
+                    self._generate_audio(text, selected_voice),
+                    TTS_TIMEOUT_SECONDS,
+                ))
+            except asyncio.TimeoutError:
+                self._send_error(504, f"Speech generation exceeded {TTS_TIMEOUT_SECONDS:.0f} seconds")
+                return
 
             if audio:
                 self._send_audio(audio)

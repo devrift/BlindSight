@@ -11,15 +11,14 @@ function apkMimePlugin(): Plugin {
         if (req.url && (req.url.includes('.apk'))) {
           const reqFileName = req.url.split('?')[0].replace('/', '');
           let apkPath = path.resolve(process.cwd(), 'public', reqFileName);
-          if (!fs.existsSync(apkPath)) {
-            apkPath = path.resolve(process.cwd(), 'public', 'BlindSight-v1.0.0.apk');
-          }
+          // The CI-refreshed build is the newest one, so it is the fallback for
+          // every APK name (including the legacy versioned filename).
           if (!fs.existsSync(apkPath)) {
             apkPath = path.resolve(process.cwd(), 'public', 'BlindSight-testing.apk');
           }
           if (fs.existsSync(apkPath)) {
             const stat = fs.statSync(apkPath);
-            const downloadName = reqFileName.endsWith('.apk') ? reqFileName : 'BlindSight-v1.0.0.apk';
+            const downloadName = reqFileName.endsWith('.apk') ? reqFileName : 'BlindSight.apk';
             res.writeHead(200, {
               'Content-Type': 'application/vnd.android.package-archive',
               'Content-Disposition': `attachment; filename="${downloadName}"`,

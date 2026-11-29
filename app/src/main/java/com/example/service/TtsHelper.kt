@@ -42,6 +42,10 @@ class TtsHelper(
     private var mediaPlayer: MediaPlayer? = null
     private var gatewayUrl: String = ""
     private val isSpeakingActive = AtomicBoolean(false)
+
+    // When no voice engine can speak at all, the app buzzes instead. Debounced so
+    // a conversation does not turn into a continuous vibration.
+    private var lastMuteAlertAt = 0L
     private var playbackThread: Thread? = null
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
 
@@ -215,7 +219,10 @@ class TtsHelper(
         }
         val langParam = currentLanguage.code.split("-").first().lowercase()
 
-        val textToStream = cleanText.take(400)
+        // 400 characters is a URL limit, not a sentence boundary: take(400) used
+        // to slice the answer mid-word, and a blind user hears a sentence that
+        // simply stops, with no way to know anything was cut off.
+        val textToStream = shortenForStreaming(cleanText)
         val streamUrl = "https://blindsightai.vercel.app/api/tts?text=${URLEncoder.encode(textToStream, "UTF-8")}&voice=$voiceParam&lang=$langParam"
 
         val mainHandler = Handler(Looper.getMainLooper())
@@ -297,14 +304,86 @@ class TtsHelper(
         }
     }
 
+    /**
+     * Fit an answer inside the streaming URL limit without cutting it mid-word,
+     * and say out loud that it was shortened when it was.
+     *
+     * A reply that ends halfway through a sentence is worse than a shorter reply
+     * that announces itself: the listener cannot tell whether the assistant
+     * finished, was interrupted, or lost the network.
+     */
+    private fun shortenForStreaming(text: String, limit: Int = 400): String {
+        if (text.length <= limit) return text
+
+        val window = text.take(limit)
+        // Last sentence end inside the window. U+0964 is the danda that ends a
+        // sentence in Hindi, Punjabi and Bengali.
+        // maxOf only has two- and three-argument overloads, so nest it.
+        val sentenceEnd = maxOf(
+            maxOf(window.lastIndexOf('.'), window.lastIndexOf('?')),
+            maxOf(window.lastIndexOf('!'), window.lastIndexOf('\u0964'))
+        )
+        val notice = when (currentLanguage) {
+            SupportedLanguage.HINDI -> " उत्तर छोटा किया गया है।"
+            SupportedLanguage.PUNJABI -> " ਜਵਾਬ ਛੋਟਾ ਕੀਤਾ ਗਿਆ ਹੈ।"
+            SupportedLanguage.BENGALI -> " উত্তর সংক্ষিপ্ত করা হয়েছে।"
+            SupportedLanguage.ENGLISH -> " I shortened that answer."
+        }
+        // The notice has to fit inside the limit too, or the URL overflows again.
+        val budget = (limit - notice.length).coerceAtLeast(limit / 2)
+        // Only honour the sentence boundary when it keeps most of the answer; a
+        // full stop in the first few words would throw the rest away.
+        val head = if (sentenceEnd > budget / 2) window.take(sentenceEnd + 1) else window
+        return head.trim().take(budget).trimEnd() + notice
+    }
+
     private fun speakOnDevice(text: String) {
+        val wantedSpeech = isSpeakingActive.get() && text.isNotBlank()
         if (!isInitialized || text.isBlank() || !isSpeakingActive.get()) {
+            // This is the last resort in the audio chain: the neural stream failed
+            // or timed out AND the on-device engine is unavailable. For a blind
+            // user a silent app is indistinguishable from a dead phone, so buzz a
+            // distinct pattern rather than failing quietly.
+            if (wantedSpeech && !isInitialized) {
+                Log.w(tag, "No TTS engine available; alerting by vibration instead of silence")
+                alertSpeechUnavailable()
+            }
             onPlaybackFinished()
             return
         }
         val uId = "blindsight_${System.currentTimeMillis()}"
         val params = android.os.Bundle()
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, uId)
+        val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, uId)
+        if (result != null && result != TextToSpeech.SUCCESS) {
+            // The engine refused the utterance. Without this the user would just
+            // hear nothing and assume the app had answered.
+            Log.w(tag, "on-device TTS refused to speak (code $result)")
+            alertSpeechUnavailable()
+            onPlaybackFinished()
+        }
+    }
+
+    /**
+     * Three long buzzes: "I have something to say but no voice to say it with."
+     * Never spams - at most once per 30 seconds.
+     */
+    private fun alertSpeechUnavailable() {
+        val now = System.currentTimeMillis()
+        if (now - lastMuteAlertAt < 30_000L) return
+        lastMuteAlertAt = now
+        try {
+            val vib = context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+            if (vib?.hasVibrator() != true) return
+            val pattern = longArrayOf(0, 500, 200, 500, 200, 800)
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                vib.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vib.vibrate(pattern, -1)
+            }
+        } catch (e: Exception) {
+            Log.w(tag, "Could not vibrate the speech-unavailable alert: ${e.message}")
+        }
     }
 
     fun stop() {

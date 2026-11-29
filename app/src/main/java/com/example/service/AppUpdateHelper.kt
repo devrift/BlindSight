@@ -2,6 +2,8 @@ package com.example.service
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -15,13 +17,19 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import kotlin.concurrent.thread
 
 data class UpdateInfo(
     val versionCode: Int,
     val versionName: String,
     val apkUrl: String,
-    val releaseNotes: String
+    val releaseNotes: String,
+    // Published size and checksum of the exact APK behind apkUrl. Both are
+    // optional so an older version.json still works, but when they are present
+    // the download is verified before the installer is ever launched.
+    val apkBytes: Long = 0L,
+    val apkSha256: String = ""
 )
 
 sealed class UpdateDownloadState {
@@ -49,27 +57,42 @@ class AppUpdateHelper(private val context: Context) {
     ) {
         thread(name = "BlindSightUpdateCheck") {
             try {
-                val url = URL(versionUrl)
+                // This one file decides whether an update is ever offered, so a
+                // cached copy is the difference between "update found" and an app
+                // that silently stays old forever. The cache-buster defeats any
+                // proxy that ignores the no-store header the site sends.
+                val url = URL("$versionUrl?cb=${System.currentTimeMillis()}")
                 val conn = url.openConnection() as HttpURLConnection
                 conn.connectTimeout = 4000
                 conn.readTimeout = 4000
                 conn.requestMethod = "GET"
+                conn.useCaches = false
                 conn.setRequestProperty("User-Agent", "BlindSight-Android/${currentVersionName}")
+                conn.setRequestProperty("Cache-Control", "no-cache")
+                conn.setRequestProperty("Pragma", "no-cache")
 
                 if (conn.responseCode == 200) {
                     val rawJson = conn.inputStream.bufferedReader().use { it.readText() }
                     val json = JSONObject(rawJson)
                     val remoteVersionCode = json.optInt("versionCode", currentVersionCode)
                     val remoteVersionName = json.optString("versionName", currentVersionName)
-                    val apkUrl = json.optString("apkUrl", "https://blindsightai.vercel.app/BlindSight-v1.0.0.apk")
+                    // Version-neutral URL: Vercel rewrites it to the newest CI
+                    // build. The old default named a frozen v1.0.0 file, so a
+                    // missing apkUrl field would have installed an OLDER build -
+                    // and Android rejects that as a downgrade.
+                    val apkUrl = json.optString("apkUrl", "https://blindsightai.vercel.app/BlindSight.apk")
                     val releaseNotes = json.optString("releaseNotes", "Bug fixes and performance improvements.")
+                    val apkBytes = json.optLong("apkBytes", 0L)
+                    val apkSha256 = json.optString("apkSha256", "").trim()
 
                     if (remoteVersionCode > currentVersionCode) {
                         val info = UpdateInfo(
                             versionCode = remoteVersionCode,
                             versionName = remoteVersionName,
                             apkUrl = apkUrl,
-                            releaseNotes = releaseNotes
+                            releaseNotes = releaseNotes,
+                            apkBytes = apkBytes,
+                            apkSha256 = apkSha256
                         )
                         mainHandler.post { onResult(info) }
                     } else {
@@ -162,17 +185,137 @@ class AppUpdateHelper(private val context: Context) {
                     }
                 }
 
-                if (apkFile.exists() && apkFile.length() > 500000) {
+                // Verifying the download matters more than usual here: this file
+                // is handed straight to the Android package installer, and the
+                // user cannot inspect what they are about to run. Until now the
+                // only check was "bigger than 500 KB", which a truncated
+                // download or a cache serving an older build passes happily.
+                val actualBytes = apkFile.length()
+                val expectedBytes = info.apkBytes
+                val expectedHash = info.apkSha256.lowercase()
+
+                val sizeOk = actualBytes > 500_000L &&
+                    (expectedBytes <= 0L || actualBytes == expectedBytes)
+                val actualHash = if (sizeOk && expectedHash.isNotEmpty()) sha256Of(apkFile) else ""
+                // An empty actualHash means the checksum could not be computed,
+                // which must not be allowed to pass as a match.
+                val hashOk = expectedHash.isEmpty() || actualHash == expectedHash
+
+                // CI publishes a debug-signed build while gradle's release task
+                // signs with a different key. Android refuses to install an update
+                // whose certificate differs from the installed app's, and it says
+                // so with a cryptic system dialog, so check first and explain in
+                // words. Only a definite mismatch is refused: if either
+                // certificate cannot be read, the installer is left to decide,
+                // because blocking updates on a read failure would strand people
+                // on an old build.
+                val ownSignature = ownSigningCertificate()
+                val updateSignature = signingCertificateOf(apkFile)
+                val signatureConflict = ownSignature != null &&
+                    updateSignature != null &&
+                    ownSignature != updateSignature
+
+                if (sizeOk && hashOk && !signatureConflict) {
                     mainHandler.post {
                         onReady(apkFile)
                     }
                 } else {
-                    mainHandler.post { onError("Corrupted APK file downloaded.") }
+                    apkFile.delete()
+                    val reason = when {
+                        actualBytes <= 500_000L ->
+                            "the download was only $actualBytes bytes"
+                        expectedBytes > 0L && actualBytes != expectedBytes ->
+                            "expected $expectedBytes bytes but received $actualBytes"
+                        !hashOk ->
+                            "the file checksum did not match the published build"
+                        else ->
+                            "it is signed with a different key than your installed app, so Android would refuse it"
+                    }
+                    Log.e(tag, "Refusing to install update: $reason")
+                    mainHandler.post {
+                        onError("Update refused because $reason. Your installed version is unchanged.")
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(tag, "Failed downloading update: ${e.message}", e)
                 mainHandler.post { onError(e.message ?: "Failed downloading update") }
             }
+        }
+    }
+
+    /** Lowercase SHA-256 of a signing certificate, or null when unreadable. */
+    private fun fingerprintOf(signature: Signature?): String? {
+        if (signature == null) return null
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+            digest.joinToString("") { byte -> "%02x".format(byte) }.ifEmpty { null }
+        } catch (e: Exception) {
+            Log.w(tag, "Could not fingerprint a signing certificate: ${e.message}")
+            null
+        }
+    }
+
+    /** This installed app's signing certificate, or null when unreadable. */
+    @Suppress("DEPRECATION")
+    private fun ownSigningCertificate(): String? {
+        return try {
+            val manager = context.packageManager
+            val signature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                manager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                ).signingInfo?.apkContentsSigners?.firstOrNull()
+            } else {
+                manager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNATURES
+                ).signatures?.firstOrNull()
+            }
+            fingerprintOf(signature)
+        } catch (e: Exception) {
+            Log.w(tag, "Could not read this app's signing certificate: ${e.message}")
+            null
+        }
+    }
+
+    /** The signing certificate of an APK on disk, or null when unreadable. */
+    @Suppress("DEPRECATION")
+    private fun signingCertificateOf(apkFile: File): String? {
+        return try {
+            val manager = context.packageManager
+            val signature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                manager.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )?.signingInfo?.apkContentsSigners?.firstOrNull()
+            } else {
+                manager.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.GET_SIGNATURES
+                )?.signatures?.firstOrNull()
+            }
+            fingerprintOf(signature)
+        } catch (e: Exception) {
+            Log.w(tag, "Could not read the update's signing certificate: ${e.message}")
+            null
+        }
+    }
+
+    /** SHA-256 of a file as lowercase hex, or "" if it could not be computed. */
+    private fun sha256Of(file: File): String {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(8192)
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    digest.update(buffer, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+        } catch (e: Exception) {
+            Log.e(tag, "Could not checksum the downloaded APK: ${e.message}", e)
+            ""
         }
     }
 

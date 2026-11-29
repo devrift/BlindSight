@@ -47,7 +47,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -199,7 +202,14 @@ fun BlindSightScreen(
             GlassesBleChip(
                 linkState = uiState.bleLink,
                 lastRule = uiState.bleLastRule,
+                errorText = uiState.bleError,
+                blePermissions = viewModel.blePermissions(),
                 onConnect = { viewModel.connectGlassesBle() },
+                onDisconnect = { viewModel.disconnectGlassesBle() },
+                onPermissionDenied = { viewModel.announceBlePermissionDenied() },
+                onProvision = { ssid, pass, ip, port ->
+                    viewModel.provisionGlasses(ssid, pass, ip, port)
+                },
             )
             // =================================================================
             // 1. TOP HEADER: Functional Connection Chips, Separated Hitbox Theme Switch & Settings
@@ -700,10 +710,38 @@ fun BlindSightScreen(
 }
 
 @Composable
-private fun GlassesBleChip(linkState: String, lastRule: String, onConnect: () -> Unit) {
+private fun GlassesBleChip(
+    linkState: String,
+    lastRule: String,
+    errorText: String,
+    blePermissions: Array<String>,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onPermissionDenied: () -> Unit,
+    onProvision: (String, String, String, Int) -> Unit
+) {
+    var showProvision by remember { mutableStateOf(false) }
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { granted -> if (granted.values.all { it }) onConnect() }
+    ) { granted ->
+        // A denial used to do nothing at all: the user tapped Connect and heard
+        // silence. Now it is announced, because without the permission no
+        // glasses warning can ever reach this phone.
+        if (granted.values.all { it }) onConnect() else onPermissionDenied()
+    }
+
+    val requestConnect: () -> Unit = {
+        if (blePermissions.isEmpty()) onConnect() else permLauncher.launch(blePermissions)
+    }
+
+    // The label is the honest state of a real radio link: what was last heard,
+    // or why it failed. Never a simulated or optimistic value.
+    val label = when {
+        lastRule.isNotEmpty() -> "BT glasses: $linkState - $lastRule"
+        errorText.isNotEmpty() -> "BT glasses: $linkState - $errorText"
+        else -> "BT glasses: $linkState"
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -712,22 +750,102 @@ private fun GlassesBleChip(linkState: String, lastRule: String, onConnect: () ->
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
-            text = if (lastRule.isNotEmpty()) "BT glasses: $linkState - $lastRule" else "BT glasses: $linkState",
-            style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp)
+            text = label,
+            style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
-        if (linkState != "Connected") {
-            Button(onClick = {
-                if (android.os.Build.VERSION.SDK_INT >= 31) {
-                    permLauncher.launch(
-                        arrayOf(
-                            android.Manifest.permission.BLUETOOTH_SCAN,
-                            android.Manifest.permission.BLUETOOTH_CONNECT
-                        )
-                    )
-                } else {
-                    onConnect()
-                }
-            }) { Text("Connect") }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (linkState == "Connected") {
+                Button(onClick = { showProvision = true }) { Text("Setup") }
+                Button(onClick = onDisconnect) { Text("Disconnect") }
+            } else {
+                Button(onClick = requestConnect) { Text("Connect") }
+            }
         }
     }
+
+    if (showProvision) {
+        GlassesProvisionDialog(
+            onSend = onProvision,
+            onDismiss = { showProvision = false }
+        )
+    }
+}
+
+/**
+ * Sends the venue Wi-Fi name, password and Pi address to the glasses over BLE.
+ *
+ * This exists so the phone never has to join the ESP32 hotspot: doing that used
+ * to drop the phone's own internet, which is the one thing a blind user cannot
+ * afford mid-journey. The captive portal in Settings remains the no-app fallback.
+ */
+@Composable
+private fun GlassesProvisionDialog(
+    onSend: (String, String, String, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var ssid by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    var ip by remember { mutableStateOf("192.168.1.100") }
+    var port by remember { mutableStateOf("5000") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                "Send network details to the glasses",
+                style = androidx.compose.ui.text.TextStyle(fontSize = 16.sp)
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    "Your phone keeps its own internet while sending these. " +
+                        "The glasses restart to join the network, then the link drops " +
+                        "for a few seconds - that is expected.",
+                    style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp)
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = ssid,
+                    onValueChange = { ssid = it },
+                    label = { Text("Wi-Fi name") },
+                    singleLine = true
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = pass,
+                    onValueChange = { pass = it },
+                    label = { Text("Wi-Fi password") },
+                    singleLine = true
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = ip,
+                    onValueChange = { ip = it },
+                    label = { Text("Pi address, e.g. 192.168.1.100") },
+                    singleLine = true
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = port,
+                    onValueChange = { port = it },
+                    label = { Text("Pi port") },
+                    singleLine = true
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                // An unparseable port becomes 0 and the client rejects it with a
+                // spoken reason rather than sending a broken setup packet.
+                onSend(ssid.trim(), pass, ip.trim(), port.trim().toIntOrNull() ?: 0)
+                onDismiss()
+            }) { Text("Send") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }

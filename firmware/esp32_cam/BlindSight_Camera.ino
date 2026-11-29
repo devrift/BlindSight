@@ -130,6 +130,10 @@ bool initCamera() {
   return esp_camera_init(&c) == ESP_OK;
 }
 
+// Counted so a link that is not working can say so; see the end of sendPhoto().
+uint32_t sendFailures = 0;
+uint32_t lastSendWarnAt = 0;
+
 void sendPhoto() {
   camera_fb_t *fb = esp_camera_fb_get();
   if (!fb) { Serial.println("Camera capture failed"); return; }
@@ -150,12 +154,37 @@ void sendPhoto() {
     for (int attempt = 0; attempt < 2; attempt++) {
       if (esp_now_send(MAIN_ESP_MAC, (uint8_t *)&p, sizeof(p)) != ESP_OK) {
         Serial.printf("esp_now_send failed for chunk %u\n", i);
+        sendFailures++;
       }
       delay(4);
     }
   }
+  // esp_now_send returning ESP_OK only means the packet was queued, so nothing
+  // here proves the main unit received a frame. When queueing itself keeps
+  // failing the peer is wrong or absent, and without this the board looks
+  // healthy while the vision tier produces nothing at all.
+  if (sendFailures > 0 && millis() - lastSendWarnAt > 30000UL) {
+    lastSendWarnAt = millis();
+    Serial.printf("DEGRADED: %lu esp_now_send failures - the main unit is not receiving frames\n",
+                  (unsigned long)sendFailures);
+  }
   imageId++;
   esp_camera_fb_return(fb);
+}
+
+// The main sketch falls back to AA:BB:CC:DD:EE:FF when secrets.h does not name
+// it. esp_now_add_peer() accepts that address happily, so the camera captures and
+// "sends" forever to a board that does not exist, and nothing looks wrong.
+bool isPlaceholderMac(const uint8_t *m) {
+  if (!m) return true;
+  static const uint8_t placeholder[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+  if (memcmp(m, placeholder, 6) == 0) return true;
+  bool allZero = true, allFF = true;
+  for (int i = 0; i < 6; i++) {
+    if (m[i] != 0x00) allZero = false;
+    if (m[i] != 0xFF) allFF = false;
+  }
+  return allZero || allFF;
 }
 
 void setup() {
@@ -163,6 +192,12 @@ void setup() {
   Serial.println();
   Serial.printf("BlindSight camera firmware v%s\n", BLINDSIGHT_FIRMWARE_VERSION);
   Serial.printf("CAM MAC: %s\n", WiFi.macAddress().c_str());
+  if (isPlaceholderMac(MAIN_ESP_MAC)) {
+    Serial.println("WARNING: no main-unit MAC is configured.");
+    Serial.println("         Frames will be sent to the AA:BB:CC:DD:EE:FF placeholder and no");
+    Serial.println("         board will ever receive them. Flash the main sketch first, copy the");
+    Serial.println("         MAIN MAC it prints, and set BLINDSIGHT_MAIN_ESP_MAC in secrets.h.");
+  }
 
   if (!connectSavedWiFiFast()) {
     Serial.println("[boot] Saved Wi-Fi unavailable.");

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>BlindSight — Voice-First Navigation Companion</title>
-  <meta name="description" content="Technical showcase and documentation for BlindSight: an accessible, voice-first navigation companion for blind and low-vision users featuring ESP32 ultrasonic reflex, edge intelligence, and native Android companion.">
+  <meta name="description" content="Technical showcase and documentation for BlindSight: an accessible, voice-first navigation companion for blind and low-vision users featuring an ESP32 distance-sensor reflex, edge intelligence, and a native Android companion.">
   <link rel="icon" type="image/svg+xml" href="/assets/img/icon.svg">
   <link rel="alternate icon" type="image/png" href="/assets/img/favicon.png">
   <link rel="stylesheet" href="/assets/css/style.css">
@@ -27,10 +27,11 @@
       <a class="brand" href="/">
         <img class="brand-icon" src="/assets/img/icon.svg" alt="BlindSight Logo">
         <span>BlindSight</span>
-        <span class="badge-ver">v1.0.0</span>
+        <span class="badge-ver bs-ver">latest</span>
       </a>
 
       <nav class="nav-links">
+        <a href="/app.html">Open the App</a>
         <a href="#overview" class="active">Overview</a>
         <a href="#quickstart">Quickstart</a>
         <a href="#architecture">Architecture</a>
@@ -70,7 +71,7 @@
         <div>
           <div class="kicker">
             <span class="pulse-dot"></span>
-            <span>Official Launch &bull; v1.0.0 Production Release</span>
+            <span>Official Launch &bull; <span class="bs-ver">latest</span> build</span>
           </div>
 
           <h1>
@@ -79,13 +80,17 @@
           </h1>
 
           <p class="lead">
-            BlindSight combines zero-latency ultrasonic reflex audio on an ESP32 (&lt;25 cm stop protection), active ENC noise cancellation, real-time multimodal vision (&lt;100ms), and an accessible native Android companion. Engineered strictly on one rule: <strong>a mobility aid must fail loudly, never optimistically.</strong>
+            BlindSight combines a network-free distance-sensor reflex on an ESP32 (&lt;25 cm stop protection), active ENC noise cancellation, multimodal vision on a Raspberry Pi (about 1.5 seconds per frame with YOLOv8-nano), and an accessible native Android companion. Engineered strictly on one rule: <strong>a mobility aid must fail loudly, never optimistically.</strong>
           </p>
 
           <div class="hero-actions">
-            <a class="btn btn-primary" href="/BlindSight-v1.0.0.apk" download="BlindSight-v1.0.0.apk" style="background: linear-gradient(135deg, #1E6FFF 0%, #00D2FF 100%); color: #ffffff; font-weight: 800; box-shadow: 0 4px 18px rgba(30,111,255,0.35);">
+            <a class="btn btn-primary" href="/app.html">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="18" height="18"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
+              <span>Open the Voice App</span>
+            </a>
+            <a class="btn btn-primary" href="/BlindSight.apk" download="BlindSight.apk" style="background: linear-gradient(135deg, #1E6FFF 0%, #00D2FF 100%); color: #ffffff; font-weight: 800; box-shadow: 0 4px 18px rgba(30,111,255,0.35);">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="18" height="18"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              <span>Download Android APK (v1.0.0)</span>
+              <span>Download Android APK (<span class="bs-ver">latest</span>)</span>
             </a>
             <a class="btn btn-primary" href="#quickstart">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72c0 .8.87 1.3 1.56.9l11-6.86a1.05 1.05 0 0 0 0-1.8l-11-6.86A1.05 1.05 0 0 0 8 5.14z"></path></svg>
@@ -155,7 +160,7 @@
                 <strong style="font-size:0.92rem;">Android APK &amp; Web PWA</strong>
               </div>
               <p style="font-size:0.86rem; color:var(--text-muted); margin:0;">
-                Hands-free wake word ("hey BlindSight"), scene Q&amp;A, personal memory bank, and accessible high-contrast navigation radar.
+                Hands-free wake word ("hey BlindSight"), scene Q&amp;A, personal memory bank, and accessible high-contrast sensor display.
               </p>
             </div>
           </div>
@@ -197,9 +202,9 @@
           <div class="glass-card" style="margin-top:20px;">
             <h4 style="color:var(--text-bright); margin-bottom:10px;">Three Golden Engineering Constraints:</h4>
             <ul>
-              <li><strong>Zero-cloud collision reflex:</strong> If cloud servers go down or cellular signal drops, the ultrasonic stop and steer reflex functions with 100% autonomy on raw hardware.</li>
+              <li><strong>Zero-cloud collision reflex:</strong> If cloud servers go down or cellular signal drops, the stop and steer reflex keeps working on the hardware alone &mdash; no cloud, no network, no phone.</li>
               <li><strong>No silent failures:</strong> If an audio buffer underflows or a sensor drops, the watchdog trips and announces the failure state.</li>
-              <li><strong>Accessible by design:</strong> WCAG AAA compliant palette (#05070c background, #f59e0b high-visibility amber), touch targets &ge;56px (primary mic button 112px), single assertive screen-reader live region.</li>
+              <li><strong>Accessible by design:</strong> high-contrast palette (#f59e0b amber on #05070c measures about 9:1, above the WCAG AAA 7:1 threshold), touch targets &ge;56px (primary orb button 215px), single assertive screen-reader live region.</li>
             </ul>
           </div>
         </section>
@@ -249,18 +254,18 @@ python edge_server/server.py</pre>
             <div style="display:flex; flex-wrap:wrap; gap: 24px; align-items: center; justify-content: space-between;">
               <div style="flex: 1; min-width: 280px;">
                 <div style="display:inline-block; font-size: 0.8rem; font-weight: 700; color: #34d399; background: rgba(52,211,153,0.15); padding: 4px 10px; border-radius: 20px; margin-bottom: 8px;">
-                  ● Ready for Android 7.0+ (Nougat &ndash; 15)
+                  ● Ready for Android 8.0+ (Oreo &ndash; 16)
                 </div>
                 <h3 style="margin: 0 0 8px 0; color: var(--text-bright); font-size: 1.5rem;">Download BlindSight APK</h3>
                 <p style="margin: 0 0 16px 0; color: var(--text-dim); font-size: 0.95rem; line-height: 1.5;">
-                  Get the official native Android build with autonomous voice companion, ultrasonic reflex radar alerts, and multimodal camera vision.
+                  Get the official native Android build with autonomous voice companion, distance-sensor reflex alerts, and multimodal camera vision.
                 </p>
                 <div style="display:flex; flex-wrap:wrap; gap: 12px; align-items:center;">
-                  <a class="btn btn-primary" href="/BlindSight-v1.0.0.apk" download="BlindSight-v1.0.0.apk" style="background: linear-gradient(135deg, #1E6FFF 0%, #00D2FF 100%); color: #ffffff; font-weight: 800; padding: 14px 28px; font-size: 1.05rem; display: inline-flex; align-items: center; gap: 10px; border-radius: 12px; text-decoration: none; box-shadow: 0 6px 20px rgba(30,111,255,0.35);">
+                  <a class="btn btn-primary" href="/BlindSight.apk" download="BlindSight.apk" style="background: linear-gradient(135deg, #1E6FFF 0%, #00D2FF 100%); color: #ffffff; font-weight: 800; padding: 14px 28px; font-size: 1.05rem; display: inline-flex; align-items: center; gap: 10px; border-radius: 12px; text-decoration: none; box-shadow: 0 6px 20px rgba(30,111,255,0.35);">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="20" height="20"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                    <span>Download APK v1.0.0 (22.8 MB)</span>
+                    <span>Download APK <span class="bs-ver">latest</span> (<span class="bs-size">about 23 MB</span>)</span>
                   </a>
-                  <span style="font-size: 0.85rem; color: var(--text-dim);">Build 23 &bull; Android 7.0 &ndash; 16/17</span>
+                  <span style="font-size: 0.85rem; color: var(--text-dim);"><span class="bs-build">Latest CI build</span> &bull; Android 8.0 &ndash; 16</span>
                 </div>
               </div>
 
@@ -298,7 +303,7 @@ python edge_server/server.py</pre>
               <span class="tag tag-tier0" style="margin-bottom:8px; display:inline-block;">Tier 0 &bull; Critical Reflex</span>
               <h3 style="color:var(--text-bright); margin-top:0;">ESP32 Hardware</h3>
               <p style="font-size:0.9rem; color:var(--text-muted);">
-                3x HC-SR04 ultrasonic array continuously scanning Left, Center, and Right. Direct hardware audio reflexes via PCM5102 I2S DAC.
+                3x distance sensors scanning Left, Center and Right: VL53L0X laser time-of-flight on the glasses build, HC-SR04 ultrasonic on the earlier cane-era board. Direct hardware audio reflexes via PCM5102 I2S DAC.
               </p>
             </div>
 
@@ -314,9 +319,9 @@ python edge_server/server.py</pre>
             <!-- Tier 2 -->
             <div class="glass-card">
               <span class="tag tag-tier2" style="margin-bottom:8px; display:inline-block;">Tier 2 &bull; Companion Shell</span>
-              <h3 style="color:var(--text-bright); margin-top:0;">Android App (v1.0.0)</h3>
+              <h3 style="color:var(--text-bright); margin-top:0;">Android App (<span class="bs-ver">latest</span>)</h3>
               <p style="font-size:0.9rem; color:var(--text-muted);">
-                Autonomous voice companion with multi-mic ENC noise cancellation, real-time multimodal vision, and offline ultrasonic reflex protection.
+                Autonomous voice companion with multi-mic ENC noise cancellation, real-time multimodal vision, and offline distance-sensor reflex protection.
               </p>
             </div>
           </div>
@@ -357,7 +362,7 @@ python edge_server/server.py</pre>
                 <strong style="color: var(--text-bright); font-size: 1.05rem;">Install the App</strong>
               </div>
               <p style="font-size: 0.9rem; color: var(--text-muted); line-height: 1.5; margin: 0;">
-                Download <code>BlindSight-v1.0.0.apk</code> directly to your Android phone from this page or by scanning the QR code with your camera.
+                Download <code>BlindSight.apk</code> directly to your Android phone from this page or by scanning the QR code with your camera.
               </p>
             </div>
 
@@ -461,9 +466,9 @@ python edge_server/server.py</pre>
 
           <div class="callout safety">
             <ul>
-              <li><strong>Cane Replacement Mission:</strong> BlindSight is engineered as an advanced electronic replacement for traditional white canes, utilizing high-precision ultrasonic reflex audio (&lt;25 cm stop protection) paired with live multimodal vision that perceives head-height hazards, stairs, doors, and path clearance.</li>
+              <li><strong>Glasses-first mobility:</strong> BlindSight is worn like ordinary glasses and needs nothing in the hand: a laser distance-sensor reflex (&lt;25 cm stop protection) paired with camera vision that perceives head-height hazards, stairs, doors and path clearance. It is an electronic alternative to a white cane, not an accessory to one.</li>
               <li><strong>Ultrasonic Material Factors:</strong> Extremely soft acoustic-absorbing fabrics (e.g. heavy wool coats) can soften 40 kHz echoes.</li>
-              <li><strong>Autonomous Reflex:</strong> Hardware ultrasonic alerts on the ESP32 operate 100% offline and will alert you even if phone battery or Wi-Fi runs out.</li>
+              <li><strong>Autonomous Reflex:</strong> The alerts are generated on the ESP32 itself with no network at all, so they still warn you if the phone battery or the Wi-Fi dies.</li>
             </ul>
           </div>
         </section>
@@ -531,14 +536,14 @@ python edge_server/server.py</pre>
           <h4>Repository</h4>
           <ul>
             <li><a href="https://github.com/devrift/blindsight" target="_blank" rel="noopener">GitHub Project</a></li>
-            <li><a href="/BlindSight-v1.0.0.apk" download="BlindSight-v1.0.0.apk">Download APK (v1.0.0)</a></li>
+            <li><a href="/BlindSight.apk" download="BlindSight.apk">Download APK (<span class="bs-ver">latest</span>)</a></li>
             <li><a href="https://github.com/devrift/blindsight/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>
           </ul>
         </div>
       </div>
 
       <div class="footer-bottom">
-        <div>BlindSight Project &bull; Built by Lavyansh &amp; Agastaya Verma &bull; Glassmorphic Aesthetics.</div>
+        <div>BlindSight Project &bull; Built by Aagastaya Verma &amp; Lavyansh Verma &bull; Glassmorphic Aesthetics.</div>
         <div>"A mobility aid must fail loudly, never optimistically."</div>
       </div>
     </div>
@@ -547,5 +552,25 @@ python edge_server/server.py</pre>
   <!-- Scripts -->
   <script src="/assets/js/highlight.js"></script>
   <script src="/assets/js/main.js"></script>
+    <script>
+      // Fill the real build version, size and number from version.json so this
+      // page can never advertise a stale release. If the fetch fails the honest
+      // word "latest" stays on screen instead of a wrong version number.
+      (function () {
+        fetch('/version.json', { cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (v) {
+            if (!v) return;
+            var set = function (sel, text) {
+              if (!text) return;
+              document.querySelectorAll(sel).forEach(function (el) { el.textContent = text; });
+            };
+            set('.bs-ver', v.versionName);
+            set('.bs-build', v.versionCode ? 'Build ' + v.versionCode : '');
+            if (v.apkBytes) set('.bs-size', (v.apkBytes / 1048576).toFixed(1) + ' MB');
+          })
+          .catch(function () { /* offline: static fallback text stays */ });
+      })();
+    </script>
 </body>
 </html>

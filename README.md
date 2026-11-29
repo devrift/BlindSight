@@ -2,7 +2,7 @@
 
 **An accessible, voice-first navigation companion and mobility system for blind and low-vision users.**
 
-BlindSight combines zero-latency ultrasonic obstacle reflexes on an ESP32 (&lt;25 cm critical stop protection), offline edge vision, and an accessible native Android companion with hands-free wake word detection, multimodal camera scene descriptions, persistent personal memory, and 7 spoken languages.
+BlindSight is worn like ordinary glasses rather than carried like a cane. An ESP32 on the frame reads three distance sensors about thirty times a second and speaks warnings through a speaker on the glasses (&lt;25 cm stop protection) with no network involved; a Raspberry Pi runs YOLOv8-nano to describe a scene at roughly 1.5 seconds per frame; and an accessible Android companion adds a hands-free wake word, camera questions, persistent personal memory and four spoken languages (English, Hindi, Punjabi, Bengali).
 
 Licensed MIT — see [LICENSE](LICENSE).
 
@@ -35,7 +35,7 @@ BlindSight partitions system responsibilities across three independent tiers so 
                            ▼
 ┌────────────────────────────────────────────────────────┐
 │  Tier 2 • Native Android Companion App (v1.5)          │
-│  112px Giant Mic • Hands-Free Wake Word • Memory Bank   │
+│  260dp Voice Orb • Hands-Free Wake Word • Memory Bank   │
 │  Fetches Glasses Cam Frame • Multimodal Vision AI      │
 └────────────────────────────────────────────────────────┘
 ```
@@ -46,8 +46,8 @@ BlindSight partitions system responsibilities across three independent tiers so 
 
 ### 1. Voice-First Interaction & Accessible UI
 - **Wake Word Detection:** Continuously listens for `"BlindSight"` or `"hey BlindSight"`.
-- **Giant Touch Target:** 112px accessible microphone button with distinct haptic feedback.
-- **Multimodal Scene Vision:** Say *"describe"*, *"what is around me"*, or *"look for me"* to capture the glasses' camera frame and speak an instant situational description.
+- **Giant Touch Target:** a 260 dp orb that is also the push-to-talk button, with distinct haptic feedback (215 px in the web app).
+- **Multimodal Scene Vision:** Say *"describe"*, *"what is around me"*, or *"look for me"* to capture the glasses' camera frame and hear what is in front of you. Edge vision takes about 1.5 s per frame on the Pi; when no frame or no model is available the app says so instead of inventing a description.
 - **Sighted Helper Live View:** The Android Camera tab displays the live snapshot streamed from the glasses' camera.
 
 ### 2. Persistent Offline Memory Bank
@@ -57,14 +57,40 @@ BlindSight partitions system responsibilities across three independent tiers so 
 - All memories persist securely on-device in `SharedPreferences` and remain accessible offline.
 
 ### 3. Multi-Language Support
-Supports 7 spoken languages: English (`en`), Hindi (`hi`), Bengali (`bn`), Tamil (`ta`), Telugu (`te`), Spanish (`es`), and French (`fr`). Switch anytime by saying *"language hindi"* or via the Settings menu.
+Supports **4** spoken languages: English (`en`), Hindi (`hi`), Punjabi (`pa`) and Bengali (`bn`) - the four in `SupportedLanguage` (Android) and `LOCKED_LANGUAGES` (web). Switch anytime by saying *"language hindi"* or via the Settings menu. This list used to claim seven, including Tamil, Telugu, Spanish and French, none of which the app ships.
 
-### 4. Tier 0 Ultrasonic Reflex Audio
-Direct hardware obstacle reflex thresholds clocked at 22,050 Hz via the PCM5102 I2S stereo DAC:
+### 4. Tier 0 Hardware Reflex Audio
+Generated on the ESP32 itself, so it survives a total loss of network, cloud and phone battery. Thresholds are played at 22,050 Hz through the PCM5102 I2S stereo DAC:
 - **Distance &lt; 25 cm:** Critical Stop (`stop.wav`)
 - **Distance 25–45 cm:** Steer Left / Steer Right (`left.wav`, `right.wav`)
 - **Distance &lt; 100 cm:** Caution Guidance (`careful.wav`)
 - **Distance &ge; 100 cm:** Path Clear Confirmation (`clear.wav`)
+
+---
+
+## Glasses Variant (the current build)
+
+The wiring matrix below is the earlier cane-era board (`firmware/esp32_main`), which is what the reflex tier was demonstrated on. The glasses variant lives in `firmware/esp32_glasses` and differs in three ways:
+
+| | Cane-era board | Glasses |
+|---|---|---|
+| Distance sensors | 3x HC-SR04 ultrasonic (40 kHz echo) | 3x VL53L0X laser time-of-flight (infrared) |
+| Link to the phone | none - it speaks for itself | BLE (ESP32's own radio, no extra parts) for reflex data and one-time Wi-Fi provisioning |
+| Who speaks | speaker on the board | speaker on the glasses, and the phone into the user's earbuds |
+
+The distance bands are identical on both (stop under 25 cm, steer 25-45 cm, caution under 100 cm, clear above), and both speak a warning rather than staying quiet when a sensor is dead or unverified. `docs/hardware/GLASSES_SOFTWARE_MAP.md` is the authoritative who-talks-to-whom document, and `docs/hardware/` holds the build guides.
+
+---
+
+## Microphone and Privacy
+
+Stated plainly, because a mobility aid should not be vague about a microphone:
+
+- The app **starts listening as soon as it opens** and keeps listening for the wake word, re-arming about 150 ms after each result. That is the point of a hands-free aid, but it is continuous, not on-demand.
+- Recognition runs through Android's `SpeechRecognizer`, built with `EXTRA_PREFER_OFFLINE = false`, so wake-word audio is **streamed to the device's speech recognition service** rather than kept on the phone.
+- Listening pauses while BlindSight is speaking or recording a request, then resumes.
+- There is **no background recording**: the app declares no `FOREGROUND_SERVICE*` permission and never calls `startForeground()`, so Android withdraws microphone access the moment the app leaves the screen. The two services in the manifest are Android `VoiceInteraction` components, which the system binds only if the user picks BlindSight as their device assistant.
+- The glasses themselves have no microphone. The distance-sensor reflex needs no audio input at all.
 
 ---
 
@@ -79,7 +105,7 @@ Configured in `firmware/esp32_main/BlindSight_Main_ESP32.ino`:
 | **Right Sonar** (HC-SR04) | Trigger / Echo | `TRIG 27` / `ECHO 39` | 1kΩ / 2kΩ voltage divider on Echo line (GPIO 39 input-only) |
 | **PCM5102 I2S DAC** | BCK (Bit Clock) | `GPIO 26` | Direct 16-bit 44.1kHz / 22.05kHz PCM audio |
 | **PCM5102 I2S DAC** | WS / LRCK (Word Select) | `GPIO 25` | Left / Right audio framing |
-| **PCM5102 I2S DAC** | DIN (Data In) | `GPIO 22` | Zero-latency reflex audio playback to earphones |
+| **PCM5102 I2S DAC** | DIN (Data In) | `GPIO 22` | Reflex audio playback to earphones |
 | **Tactile Push Button** | Push-To-Talk / Setup | `GPIO 32` | Active LOW; short press fires reflex, hold &ge;3s opens setup portal |
 | **Status LED** | System Beacon | `GPIO 2` | Onboard status indicator |
 
@@ -109,7 +135,7 @@ Configured in `firmware/esp32_main/BlindSight_Main_ESP32.ino`:
 
 ## Sideloading the Android APK
 
-1. **Direct Download:** Download [`BlindSight-v1.0.0.apk`](https://blindsightai.vercel.app/BlindSight-v1.0.0.apk) (v1.0.0 • 22.9 MB) onto your Android phone (supports Android 7.0 to 16/17).
+1. **Direct Download:** Download [`BlindSight.apk`](https://blindsightai.vercel.app/BlindSight.apk) onto your Android phone (`minSdk 26` = Android 8.0 Oreo, `targetSdk 36` = Android 16). That URL always serves the newest CI build; `/version.json` beside it reports the exact version, build number and size, and is what the app polls to announce updates.
 2. **Allow Installation:** When prompted by Android security, allow installation from Unknown Sources for your browser or file manager.
 3. **Launch & Speak:** Grant Microphone and Camera permissions, then tap the center button or say *"BlindSight"* to start navigating.
 
@@ -130,7 +156,8 @@ python edge_server/server.py # Starts Flask gateway on 0.0.0.0:5000
 
 ### Autonomous Verification & Benchmark Suite
 ```bash
-python run_continuous_debug_and_train.py  # Runs 1000-frame vision benchmark & 10-cycle API tests
+python run_continuous_debug_and_train.py  # Synthetic-frame vision timing + gateway endpoint checks
+                                          # Read the warnings in the report it writes before quoting it
 ```
 
 ### Production Web Portal
@@ -143,5 +170,5 @@ npm run build                # Compiles production distribution to dist/
 
 ## Authors & License
 
-- **Authors:** Lavyansh & Agastaya Verma
+- **Authors:** Aagastaya Verma and Lavyansh Verma (Class 9), mentored by Rumpa Dutt, DAV Public School, East of Loni Road
 - **License:** Open Source under the [MIT License](LICENSE).

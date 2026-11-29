@@ -241,9 +241,31 @@ class BleServerCb : public BLEServerCallbacks {
   }
 };
 
+// The phone chunks the provisioning JSON down to the negotiated ATT payload
+// (as little as 20 bytes), and the ESP32 BLE stack can hand a long write to the
+// sketch in pieces. Accumulate until the closing brace arrives, so a small MTU
+// can never silently truncate a Wi-Fi password or an IP address.
+String bleRxBuf;
+uint32_t bleRxLastMs = 0;
+
 class BleRxCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic *c) override {
-    String msg = String(c->getValue().c_str());
+    String chunk = String(c->getValue().c_str());
+    uint32_t now = millis();
+    if (bleRxBuf.length() && now - bleRxLastMs > 3000) {
+      Serial.println("[ble] dropping a stale partial setup message");
+      bleRxBuf = "";
+    }
+    bleRxLastMs = now;
+    bleRxBuf += chunk;
+    if (bleRxBuf.length() > 400) {
+      Serial.println("[ble] setup message too long; discarded");
+      bleRxBuf = "";
+      return;
+    }
+    if (!bleRxBuf.endsWith("}")) return;  // wait for the remaining chunks
+    String msg = bleRxBuf;
+    bleRxBuf = "";
     Serial.printf("[ble] rx: %s\n", msg.c_str());
     // Tiny hand-rolled JSON pull (no ArduinoJson dependency): we accept
     // {"ssid":"..","pass":"..","ip":"..","port":1234} and ignore the rest.
@@ -485,9 +507,18 @@ void playWavStream(HTTPClient &http) {
 
 void playFile(const char *path) {
   File f = LittleFS.open(path, "r");
-  if (!f) return;
+  if (!f) {
+    // Silence with no reason is indistinguishable from a dead amplifier or a
+    // filesystem that was never uploaded. Say which, on the serial console.
+    Serial.printf("DEGRADED: voice clip missing from LittleFS: %s\n", path);
+    return;
+  }
   uint8_t h[44];
-  if (f.read(h, 44) != 44) { f.close(); return; }
+  if (f.read(h, 44) != 44) {
+    Serial.printf("DEGRADED: voice clip has no usable WAV header: %s\n", path);
+    f.close();
+    return;
+  }
   i2s_set_sample_rates(I2S_NUM_0, CLIP_SAMPLE_RATE);
   uint8_t b[512];
   while (f.available()) {
@@ -571,11 +602,24 @@ void uploadAndPlay() {
   Serial.printf("AI %d: %s\n", code, reply.c_str());
 
   String audioPath = (code == 200) ? audioPathFromReply(reply) : String();
-  if (audioPath.length()) {
+  if (!audioPath.length()) {
+    // The vision tier did not answer: network down, server error, or an honest
+    // success=false. The old code stayed silent after "analysing", which left
+    // the user guessing whether anything happened. Unknown is never announced
+    // as clear, so fall back to the cautious clip.
+    Serial.printf("DEGRADED: no audio clip from the edge server (http %d)\n", code);
+    playFile("/careful.wav");
+  } else {
     HTTPClient audio;
     audio.setTimeout(HTTP_TIMEOUT_MS);
     audio.begin(baseUrl() + audioPath);
-    if (audio.GET() == 200) playWavStream(audio);
+    int got = audio.GET();
+    if (got == 200) {
+      playWavStream(audio);
+    } else {
+      Serial.printf("DEGRADED: could not fetch %s (http %d)\n", audioPath.c_str(), got);
+      playFile("/careful.wav");
+    }
     audio.end();
   }
   acceptingFrame = true;

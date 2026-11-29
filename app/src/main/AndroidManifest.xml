@@ -17,12 +17,25 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" tools:targetApi="31" />
+    <!-- neverForLocation: the glasses scan looks for one named device and must
+         not be treated as location tracking. Without this flag Android 12+
+         delivers NO scan results until a location permission is granted, so the
+         "Connect" button silently found nothing. -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="31" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" tools:targetApi="31" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- No FOREGROUND_SERVICE* permissions on purpose. Nothing in the app calls
+         startForeground(), so BlindSight cannot record audio or use the camera
+         while it is off screen: Android withdraws microphone access as soon as
+         the app leaves the foreground. Declaring microphone and camera
+         foreground-service permissions it never used would claim a capability
+         the app does not have, and would contradict what the privacy answer
+         tells the user. The two services declared below are Android
+         VoiceInteraction components, which the system binds only if the user
+         chooses BlindSight as their device assistant. -->
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />

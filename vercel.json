@@ -5,7 +5,20 @@
   "outputDirectory": "dist",
   "headers": [
     {
-      "source": "/BlindSight-v1.0.0.apk",
+      "source": "/version.json",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/json; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/BlindSight.apk",
       "headers": [
         {
           "key": "Content-Type",
@@ -13,7 +26,7 @@
         },
         {
           "key": "Content-Disposition",
-          "value": "attachment; filename=\"BlindSight-v1.0.0.apk\""
+          "value": "attachment; filename=\"BlindSight.apk\""
         },
         {
           "key": "Cache-Control",
@@ -30,7 +43,24 @@
         },
         {
           "key": "Content-Disposition",
-          "value": "attachment; filename=\"BlindSight-v1.0.0.apk\""
+          "value": "attachment; filename=\"BlindSight.apk\""
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    },
+    {
+      "source": "/BlindSight-v1.0.0.apk",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/vnd.android.package-archive"
+        },
+        {
+          "key": "Content-Disposition",
+          "value": "attachment; filename=\"BlindSight.apk\""
         },
         {
           "key": "Cache-Control",
@@ -40,6 +70,14 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/BlindSight.apk",
+      "destination": "/BlindSight-testing.apk"
+    },
+    {
+      "source": "/BlindSight-v1.0.0.apk",
+      "destination": "/BlindSight-testing.apk"
+    },
     {
       "source": "/((?!api/|.*\\..*).*)",
       "destination": "/index.html"

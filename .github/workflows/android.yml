@@ -40,6 +40,18 @@ jobs:
               -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      # Every build outranks the previous one so the in-app update check can
+      # actually fire. 100 + the workflow run number is monotonic and safely
+      # above the 37 that every installed build still carries.
+      - name: Compute build version
+        id: ver
+        run: |
+          CODE=$((100 + GITHUB_RUN_NUMBER))
+          NAME="1.5.${GITHUB_RUN_NUMBER}"
+          echo "code=${CODE}" >> "$GITHUB_OUTPUT"
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "Building as versionCode=${CODE} versionName=${NAME}"
+
       - name: Build debug APK
         # No --no-daemon: KSP2's shaded IntelliJ core needs daemon services and
         # crashes with "ApplicationManager.getApplication() is null" without it.
@@ -49,7 +61,22 @@ jobs:
         # build a log-only branch).
         run: |
           set -o pipefail
-          gradle assembleDebug --stacktrace 2>&1 | tee /tmp/gradle-build.log || { grep -E "^e:|error:|FAILED" /tmp/gradle-build.log | head -15 | sed 's/^/::error::/'; exit 1; }
+          gradle --console=plain assembleDebug --stacktrace \
+            -PbsVersionCode="${{ steps.ver.outputs.code }}" \
+            -PbsVersionName="${{ steps.ver.outputs.name }}" \
+            2>&1 | tee /tmp/gradle-build.log || {
+              # Colour codes used to defeat the "^e:" anchor, so a Kotlin
+              # diagnostic that does not contain the literal text "error:" -
+              # for example "none of the following functions can be called with
+              # the arguments supplied" - produced no annotation at all and the
+              # only visible line was "BUILD FAILED in 21s". --console=plain
+              # drops the codes and the sed below removes any that survive.
+              # Gradle's own "What went wrong" block is included because a
+              # configuration failure never reaches the Kotlin compiler.
+              sed -e 's/\x1b\[[0-9;]*m//g' /tmp/gradle-build.log > /tmp/gradle-clean.log
+              grep -E "^e: |FAILURE:|What went wrong|Execution failed|Caused by:|error:|FAILED" /tmp/gradle-clean.log | head -30 | sed 's/^/::error::/'
+              exit 1
+            }
 
       - name: Upload build log (also on failure, for diagnosis)
         if: always()
@@ -62,17 +89,49 @@ jobs:
       # Keep the APK that Vercel serves (public/BlindSight-testing.apk) in sync
       # with every merge to main: copy the fresh build over it and commit.
       # [skip ci] stops Actions recursion; Vercel still deploys on the push.
-      - name: Refresh testing APK on main
+      # Publishes the build the site serves AND the version.json the app polls.
+      # Skipped when the app/ sources are unchanged (hash comparison), so a
+      # web-only or docs-only merge does not add another 23 MB blob to history.
+      - name: Publish APK and version.json on main
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk public/BlindSight-testing.apk
-          if ! git diff --quiet -- public/BlindSight-testing.apk; then
-            git config user.email "ci@blindsight.local"
-            git config user.name "CI APK bot"
-            git add public/BlindSight-testing.apk
-            git commit -q -m "chore: refresh testing APK from CI build ${GITHUB_RUN_ID} [skip ci]"
-            git push origin main
+          set -e
+          # Skip the publish when the app sources are unchanged, so docs-only
+          # commits do not add another 23 MB APK to git history. This only works
+          # because public/version.json carries the hash of the tree that was
+          # actually published - a hand-written version.json must leave
+          # sourceHash empty (see tools/write_version_json.py), otherwise the
+          # first main build after a merge skips and the site keeps serving the
+          # previous APK.
+          HASH="$(find app -type f \( -name '*.kt' -o -name '*.xml' -o -name '*.kts' -o -name '*.pro' \) -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+          OLD="$(python -c "import json;print(json.load(open('public/version.json')).get('sourceHash',''))" 2>/dev/null || echo '')"
+          if [ "$HASH" = "$OLD" ]; then
+            echo "app/ sources unchanged since the published build; skipping."
+            exit 0
           fi
+          cp app/build/outputs/apk/debug/app-debug.apk public/BlindSight-testing.apk
+          NOTES="$(git log -1 --pretty=%s | cut -c1-180)"
+          python tools/write_version_json.py \
+            --apk public/BlindSight-testing.apk \
+            --version-code "${{ steps.ver.outputs.code }}" \
+            --version-name "${{ steps.ver.outputs.name }}" \
+            --notes "$NOTES" \
+            --commit "$GITHUB_SHA" \
+            --source-hash "$HASH" \
+            --out public/version.json
+          git add public/BlindSight-testing.apk public/version.json
+          if git diff --cached --quiet; then
+            echo "Nothing to publish."
+            exit 0
+          fi
+          git config user.email "ci@blindsight.local"
+          git config user.name "CI APK bot"
+          git commit -q -m "chore: publish app ${{ steps.ver.outputs.name }} (code ${{ steps.ver.outputs.code }}) [skip ci]"
+          for attempt in 1 2 3; do
+            if git push origin main; then break; fi
+            echo "push rejected; rebasing onto the latest main"
+            git pull --rebase -q origin main
+          done
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

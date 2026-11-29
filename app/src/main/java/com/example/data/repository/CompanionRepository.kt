@@ -736,11 +736,11 @@ class CompanionRepository(private val context: Context) {
             val reply = if (currentLang == SupportedLanguage.HINDI) {
                 val glassesStr = if (isGlasses) "स्मार्ट चश्मा कनेक्टेड है।" else "स्मार्ट चश्मा कनेक्ट नहीं है।"
                 val camStr = if (isGlasses) "स्मार्ट चश्मे का कैमरा सक्रिय है।" else if (isFallback) "जब आप विज़न पूछेंगे, तो आपके मोबाइल के बैक कैमरे का उपयोग घोषणा के साथ किया जाता है।" else "मोबाइल कैमरा फॉलबैक बंद है।"
-                "हार्डवेयर स्थिति: $glassesStr $camStr अल्ट्रासोनिक रडार ${if (isGlasses) "सक्रिय है।" else "हार्डवेयर कनेक्ट नहीं है।"} माइक्रोफोन एक्टिव है। आपकी अनुमति के बिना कोई भी बैकग्राउंड कैमरा रिकॉर्डिंग नहीं होती।"
+                "हार्डवेयर स्थिति: $glassesStr $camStr दूरी सेंसर ${if (isGlasses) "सक्रिय हैं।" else "कनेक्ट नहीं हैं।"} माइक्रोफोन केवल तब सुनता है जब आप अनुरोध शुरू करते हैं। आपकी अनुमति के बिना कोई भी बैकग्राउंड कैमरा रिकॉर्डिंग नहीं होती।"
             } else {
                 val glassesStr = if (isGlasses) "Smart glasses are connected." else "Smart glasses are disconnected."
                 val camStr = if (isGlasses) "Using smart glasses camera for vision." else if (isFallback) "When vision is requested, BlindSight uses your mobile back camera and explicitly announces 'Using your mobile back camera'." else "Mobile camera fallback is disabled."
-                "Hardware status: $glassesStr $camStr Ultrasonic hardware is ${if (isGlasses) "active." else "disconnected."} Microphone is active. BlindSight never streams or records in the background."
+                "Hardware status: $glassesStr $camStr Distance sensors are ${if (isGlasses) "active." else "disconnected, so nothing has been measured."} The microphone stays on while the app is open to hear the wake word, and that audio goes to Android's speech service instead of staying on the device. It pauses while BlindSight speaks or records your request, and Android closes the microphone once the app leaves the screen. There is no background recording service, so nothing is captured once the app is off screen."
             }
             return LocalCommandResult(reply)
         }
@@ -818,7 +818,7 @@ class CompanionRepository(private val context: Context) {
         // 11. Status report
         if (clean in listOf("read status", "status", "system status", "status report", "device status")) {
             val tel = _telemetry.value
-            val hwStatus = if (tel.isHardwareConnected) "Hardware sensors connected: ${tel.alert.description}" else "Hardware radar: Disconnected"
+            val hwStatus = if (tel.isHardwareConnected) "Distance sensors connected: ${tel.alert.description}" else "Distance sensors: disconnected, nothing measured"
             val statusText = "System Status: Voice recognition active. $hwStatus. Battery check normal. Memory has ${_facts.value.size} facts stored."
             return LocalCommandResult(statusText)
         }

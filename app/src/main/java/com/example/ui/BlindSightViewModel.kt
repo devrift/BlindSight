@@ -70,7 +70,8 @@ data class UiState(
     val showHistoryDialog: Boolean = false,
     val showTelemetryModal: Boolean = false,
     val bleLink: String = "off",
-    val bleLastRule: String = ""
+    val bleLastRule: String = "",
+    val bleError: String = ""
 )
 
 class BlindSightViewModel(application: Application) : AndroidViewModel(application) {
@@ -99,6 +100,9 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
 
     private var isUserCommandActive = false
 
+    // The same Bluetooth failure must not be announced twice in a row.
+    private var lastSpokenBleError: String? = null
+
     init {
         val prefs = application.getSharedPreferences("blindsight_app_prefs", Context.MODE_PRIVATE)
         val sTap = TactileAction.entries.find { it.name == prefs.getString("tactile_single_tap", TactileAction.START_LISTENING.name) } ?: TactileAction.START_LISTENING
@@ -125,6 +129,28 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                     _uiState.value = _uiState.value.copy(bleLastRule = ev.rule)
                     speak(ev.rule)  // audio from the phone, through the user's earphones
                 }
+            }
+        }
+        // Fail loudly: a Bluetooth failure that only changes a label on screen is
+        // invisible to a blind user, and the warnings then simply never arrive.
+        viewModelScope.launch {
+            glassesBle.lastError.collect { err ->
+                val text = err.orEmpty()
+                _uiState.value = _uiState.value.copy(bleError = text)
+                if (text.isNotBlank() && text != lastSpokenBleError) {
+                    lastSpokenBleError = text
+                    speak(text)
+                } else if (text.isBlank()) {
+                    lastSpokenBleError = null
+                }
+            }
+        }
+        viewModelScope.launch {
+            glassesBle.provisionState.collect { st ->
+                if (st == com.example.service.GlassesBleClient.ProvisionState.Accepted) {
+                    speak("Setup details sent to the glasses. They are restarting to join the network.")
+                }
+                // Rejected already carries its own spoken reason via lastError.
             }
         }
 
@@ -1094,7 +1120,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         if (low.contains("creator") || low.contains("who created") || low.contains("who made")) {
-            return "BlindSight was created by Lavyansh and Agastaya Verma to empower independent mobility for visually impaired individuals."
+            return "BlindSight was created by Aagastaya Verma and Lavyansh Verma to support independent mobility for blind and low-vision people."
         }
         if (low.contains("joke") || low.contains("funny") || low.contains("chutkula") || low.contains("laugh")) {
             val jokesEn = listOf(
@@ -1210,11 +1236,14 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             val status = if (lang == SupportedLanguage.HINDI) {
                 val glasses = if (isGlasses) "स्मार्ट चश्मा कनेक्टेड है।" else "स्मार्ट चश्मा कनेक्ट नहीं है।"
                 val camera = if (isGlasses) "स्मार्ट चश्मे का कैमरा सक्रिय है।" else if (isFallback) "विज़न के लिए मोबाइल का बैक कैमरा उपयोग में है।" else "मोबाइल कैमरा फॉलबैक बंद है।"
-                "हार्डवेयर स्थिति: $glasses $camera अल्ट्रासोनिक रडार ${if (isGlasses) "सक्रिय है।" else "हार्डवेयर कनेक्ट नहीं है।"} माइक्रोफोन चालू है।"
+                "हार्डवेयर स्थिति: $glasses $camera दूरी सेंसर ${if (isGlasses) "सक्रिय हैं।" else "कनेक्ट नहीं हैं, कुछ भी नहीं मापा गया।"} माइक्रोफोन ऐप खुला रहने पर वेक वर्ड सुनने के लिए चालू रहता है, और वह ऑडियो पहचान के लिए एंड्रॉइड की स्पीच सेवा को जाता है, डिवाइस पर नहीं रहता। BlindSight के बोलते समय या आपका अनुरोध रिकॉर्ड करते समय सुनना रुक जाता है, और ऐप स्क्रीन से हटने पर एंड्रॉइड माइक्रोफोन बंद कर देता है।"
             } else {
                 val glasses = if (isGlasses) "Smart glasses are connected." else "Smart glasses are disconnected."
                 val camera = if (isGlasses) "Using smart glasses camera." else if (isFallback) "Mobile back camera is in use with spoken privacy notice." else "Mobile camera fallback is disabled."
-                "Hardware status: $glasses $camera Ultrasonic radar is ${if (isGlasses) "active." else "hardware disconnected."} Microphone is active."
+                // The glasses use laser time-of-flight sensors, not ultrasonic
+                // radar, and the microphone state is not something this line can
+                // verify - so neither is claimed any more.
+                "Hardware status: $glasses $camera Distance sensors are ${if (isGlasses) "active." else "disconnected, so nothing has been measured."} The microphone stays on while the app is open to hear the wake word, and that audio goes to Android's speech service instead of staying on the device. It pauses while BlindSight speaks or records your request, and Android closes the microphone once the app leaves the screen."
             }
             _uiState.value = _uiState.value.copy(statusText = status)
             speak(status)
@@ -1250,6 +1279,10 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
 
     fun updateSensorDistance(leftCm: Int, centerCm: Int, rightCm: Int, isHardware: Boolean = true) {
         val tel = repository.updateSensors(leftCm, centerCm, rightCm, isHardware = isHardware)
+        // Simulated distances must not produce real alarms: a fake critical
+        // earcon plus an alert vibration is indistinguishable from a genuine
+        // obstacle to someone who cannot look at the screen.
+        if (!isHardware) return
         when (tel.alert) {
             ReflexAlert.STOP -> {
                 hapticHelper.vibrateAlert()
@@ -1271,12 +1304,12 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         hapticHelper.vibrateConfirm()
 
         if (next) {
-            speak("Demo walk enabled. Simulating sensor distance variations.")
+            speak("Demo walk enabled. These distances are simulated, not real sensor readings, and no alarms will sound.")
             startAutoSweepLoop()
         } else {
             autoSweepJob?.cancel()
             repository.setHardwareDisconnected()
-            speak("Demo walk stopped. Hardware radar is not connected.")
+            speak("Demo walk stopped. The distance sensors are not connected.")
         }
     }
 
@@ -1287,12 +1320,15 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             while (_uiState.value.isAutoSweeping) {
                 delay(2200)
                 step++
+                // isHardware = false on purpose: the old default (true) made the
+                // demo claim that real glasses were connected, which leaked into
+                // the hardware-status answer and the camera source.
                 when (step % 5) {
-                    0 -> updateSensorDistance(150, 180, 200)
-                    1 -> updateSensorDistance(80, 95, 110)
-                    2 -> updateSensorDistance(35, 60, 120)
-                    3 -> updateSensorDistance(18, 15, 22)
-                    4 -> updateSensorDistance(120, 40, 30)
+                    0 -> updateSensorDistance(150, 180, 200, isHardware = false)
+                    1 -> updateSensorDistance(80, 95, 110, isHardware = false)
+                    2 -> updateSensorDistance(35, 60, 120, isHardware = false)
+                    3 -> updateSensorDistance(18, 15, 22, isHardware = false)
+                    4 -> updateSensorDistance(120, 40, 30, isHardware = false)
                 }
             }
         }
@@ -1329,6 +1365,33 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun connectGlassesBle() = glassesBle.connect()
+
+    fun disconnectGlassesBle() = glassesBle.disconnect()
+
+    /** Permissions this Android version really needs to find the glasses. */
+    fun blePermissions(): Array<String> =
+        com.example.service.GlassesBleClient.requiredPermissions()
+
+    /**
+     * Sends Wi-Fi + Pi address to the glasses over BLE. The phone keeps its own
+     * network the whole time, which is why this exists instead of the captive
+     * portal (joining the ESP32 hotspot used to drop the phone's internet).
+     */
+    fun provisionGlasses(ssid: String, password: String, edgeIp: String, edgePort: Int) {
+        val sent = glassesBle.provision(ssid, password, edgeIp, edgePort)
+        if (sent) {
+            hapticHelper.vibrateConfirm()
+            speak("Sending the network details to the glasses.")
+        }
+        // When sent is false the client already produced a spoken reason.
+    }
+
+    fun announceBlePermissionDenied() {
+        val msg = "Bluetooth permission was not granted, so this phone cannot hear the " +
+            "glasses warnings. Allow Bluetooth in the permission prompt, then tap Connect again."
+        _uiState.value = _uiState.value.copy(bleError = msg)
+        speak(msg)
+    }
 
     fun speak(text: String, onDone: (() -> Unit)? = null) {
         _uiState.value = _uiState.value.copy(

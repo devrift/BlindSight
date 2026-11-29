@@ -5,25 +5,27 @@ export class ReflexService {
   private static lastAlertTime = 0;
   private static logs: DiagnosticsLog[] = [];
   private static listeners: Array<(telemetry: ReflexTelemetry) => void> = [];
-  private static currentBearing: number = 42;
-  private static lastLatencyMs: number = 240;
-  private static lastPayloadBytes: number = 48500;
-  private static lastTokens: number = 28;
+  // All of these used to start as invented values (bearing 42 degrees,
+  // 240 ms latency, 48.5 KB payloads, 28 tokens, 30 fps) which the UI then
+  // displayed as if they had been measured. They now start unknown and are only
+  // ever filled with a real observation.
+  private static currentBearing: number = 0;
+  private static bearingKnown = false;
+  private static lastLatencyMs: number = 0;
+  private static lastPayloadBytes: number = 0;
+  private static lastTokens: number = 0;
   private static compassInitialized = false;
 
   private static currentTelemetry: ReflexTelemetry = {
-    leftCm: 150,
-    centerCm: 180,
-    rightCm: 160,
-    alert: 'clear',
-    message: 'Path clear.',
-    audioClip: '/audio/clear.wav',
+    // No sensor has reported anything yet. The old defaults (150/180/160 cm,
+    // "Path clear.") were a fabricated all-clear shown before any hardware had
+    // ever been heard from.
+    leftCm: 0,
+    centerCm: 0,
+    rightCm: 0,
+    alert: 'unknown',
+    message: 'Waiting for sensor data. Nothing measured yet.',
     timestamp: Date.now(),
-    bearing: 42,
-    fps: 30,
-    lastLatencyMs: 240,
-    lastPayloadBytes: 48500,
-    lastTokens: 28,
     recentLogs: []
   };
 
@@ -34,15 +36,17 @@ export class ReflexService {
       window.addEventListener('deviceorientation', (e: any) => {
         if (e.webkitCompassHeading !== undefined) {
           this.currentBearing = Math.round(e.webkitCompassHeading);
+          this.bearingKnown = true;
         } else if (e.alpha !== null && !isNaN(e.alpha)) {
           this.currentBearing = Math.round(e.alpha);
+          this.bearingKnown = true;
         }
-        this.currentTelemetry.bearing = this.currentBearing;
+        if (this.bearingKnown) this.currentTelemetry.bearing = this.currentBearing;
       });
     }
     this.addLog({
       type: 'info',
-      message: 'Dual-loop diagnostics & HC-SR04 telemetry pipeline active.'
+      message: 'Diagnostics ready. No sensor telemetry has arrived yet.'
     });
   }
 
@@ -55,7 +59,7 @@ export class ReflexService {
 
   private static notifyListeners(): void {
     this.currentTelemetry.recentLogs = this.logs.slice(0, 15);
-    this.currentTelemetry.bearing = this.currentBearing;
+    if (this.bearingKnown) this.currentTelemetry.bearing = this.currentBearing;
     this.currentTelemetry.lastLatencyMs = this.lastLatencyMs;
     this.currentTelemetry.lastPayloadBytes = this.lastPayloadBytes;
     this.currentTelemetry.lastTokens = this.lastTokens;
@@ -68,7 +72,7 @@ export class ReflexService {
     const item: DiagnosticsLog = {
       id: `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       timestamp: Date.now(),
-      bearing: this.currentBearing,
+      bearing: this.bearingKnown ? this.currentBearing : undefined,
       ...log
     };
     this.logs.unshift(item);
@@ -86,7 +90,9 @@ export class ReflexService {
     this.lastTokens = tokenCount;
     this.addLog({
       type: 'capture',
-      message: `Frame processed (${Math.round(payloadBytes / 1024)} KB, ${tokenCount} tokens, ${latencyMs}ms) via ${model}`,
+      message: tokenCount > 0
+        ? `Frame processed (${Math.round(payloadBytes / 1024)} KB, ${tokenCount} tokens, ${latencyMs}ms) via ${model}`
+        : `Reply received in ${latencyMs}ms via ${model} (${Math.round(payloadBytes / 1024)} KB sent)`, 
       latencyMs,
       payloadBytes,
       tokenCount,
@@ -98,7 +104,8 @@ export class ReflexService {
   static recordFallback(reason: string, fallbackModel: string): void {
     this.addLog({
       type: 'fallback',
-      message: `API fallback engaged [${reason}] -> seamlessly rerouted to ${fallbackModel} (UI responsive).`
+      // No marketing words: this records what actually happened.
+      message: `Fallback: ${reason}. Retrying with ${fallbackModel}.`
     });
   }
 
@@ -107,6 +114,29 @@ export class ReflexService {
   }
 
   static evaluateSensors(leftCm: number, centerCm: number, rightCm: number): ReflexTelemetry {
+    // Reject nonsense instead of grading it: a NaN, zero or negative reading
+    // used to fall straight through to "Path clear.".
+    const readings = [leftCm, centerCm, rightCm];
+    const allValid = readings.every((v) => Number.isFinite(v) && v > 0);
+    if (!allValid) {
+      const unknown: ReflexTelemetry = {
+        leftCm,
+        centerCm,
+        rightCm,
+        alert: 'unknown',
+        message: 'Sensor data is invalid. Nothing can be confirmed.',
+        timestamp: Date.now(),
+        bearing: this.bearingKnown ? this.currentBearing : undefined,
+        lastLatencyMs: this.lastLatencyMs || undefined,
+        lastPayloadBytes: this.lastPayloadBytes || undefined,
+        lastTokens: this.lastTokens || undefined,
+        recentLogs: this.logs.slice(0, 15)
+      };
+      this.currentTelemetry = unknown;
+      this.notifyListeners();
+      return unknown;
+    }
+
     const minDistance = Math.min(leftCm, centerCm, rightCm);
     let alert: ReflexAlert = 'clear';
     let message = 'Path clear.';
@@ -144,11 +174,12 @@ export class ReflexService {
       message,
       audioClip,
       timestamp: Date.now(),
-      bearing: this.currentBearing,
-      fps: 30,
-      lastLatencyMs: this.lastLatencyMs,
-      lastPayloadBytes: this.lastPayloadBytes,
-      lastTokens: this.lastTokens,
+      bearing: this.bearingKnown ? this.currentBearing : undefined,
+      // No fps: nothing measures a frame rate here, and a hardcoded 30 is a
+      // performance claim the device never made.
+      lastLatencyMs: this.lastLatencyMs || undefined,
+      lastPayloadBytes: this.lastPayloadBytes || undefined,
+      lastTokens: this.lastTokens || undefined,
       recentLogs: this.logs.slice(0, 15)
     };
 

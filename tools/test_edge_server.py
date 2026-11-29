@@ -1,0 +1,695 @@
+#!/usr/bin/env python3
+"""Honesty and safety tests for the BlindSight edge gateway.
+
+Target: edge_server/server.py
+
+Why this file exists
+--------------------
+The gateway is the component that tells a blind person what is in front of
+them. It once contained a single missing import (`json`), which made EVERY
+JSON-bodied /analyse request raise NameError. That exception was swallowed by a
+bare `except Exception` which then answered:
+
+    {"success": true, "instruction": "Path ahead appears clear.",
+     "audio_url": "/audio/clear.wav"}
+
+So a crash was announced to the user as a safe, clear path - the worst possible
+failure mode for a mobility aid, and completely invisible in testing because the
+HTTP status stayed 200.
+
+These tests pin the opposite contract:
+
+  1. When the gateway cannot actually see, it must say so.
+  2. "success" may only be true when inference really ran.
+  3. A failure must point the glasses at the CAUTIOUS clip, never the clear one.
+  4. No route may be talked into serving a file outside the audio directories.
+
+Run locally:  pip install flask && python tools/test_edge_server.py
+CI runs this on every push (.github/workflows/ci.yml).
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import importlib
+import importlib.util
+import inspect
+import json
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+EDGE_DIR = REPO_ROOT / "edge_server"
+
+if str(EDGE_DIR) not in sys.path:
+    sys.path.insert(0, str(EDGE_DIR))
+
+# A JPEG is only accepted when it is longer than 100 bytes, so build a payload
+# that is big enough to be treated as a real frame without needing PIL.
+FAKE_JPEG = b"\xff\xd8\xff\xe0" + b"blindSightTestFrame" * 12 + b"\xff\xd9"
+
+RESULTS: list[tuple[str, str]] = []
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    """Record one assertion. Failures are reported at the end, not raised."""
+    RESULTS.append((name, "PASS" if condition else f"FAIL {detail}"))
+
+
+def load_server():
+    """Import the gateway with its optional engines absent (degraded mode).
+
+    jarvis_voice and vision_ai need heavy dependencies (onnxruntime, cv2,
+    edge-tts). Without them the server must still start and must still be
+    honest - which is exactly the configuration these tests target.
+    """
+    server = importlib.import_module("server")
+    return server
+
+
+def main() -> int:
+    try:
+        import flask  # noqa: F401
+    except ImportError:
+        print("SKIP: flask is not installed (pip install flask)")
+        return 0
+
+    server = load_server()
+    app = server.app
+    app.testing = True
+    client = app.test_client()
+
+    # Isolate the shared frame file so tests never touch a real capture.
+    tmpdir = tempfile.mkdtemp(prefix="blindsight-edge-test-")
+    server.LATEST_FRAME = Path(tmpdir) / "latest.jpg"
+    server.last_frame_timestamp = 0.0
+    server.last_vision_description = ""
+
+    # ---------------------------------------------------------------- module
+    check(
+        "server imports json (regression: NameError masqueraded as clear path)",
+        hasattr(server, "json"),
+    )
+    check(
+        "no optimistic default vision description",
+        server.last_vision_description == "",
+        f"got {server.last_vision_description!r}",
+    )
+
+    # ---------------------------------------------------------------- health
+    resp = client.get("/health")
+    body = resp.get_json() or {}
+    check("health responds 200", resp.status_code == 200, str(resp.status_code))
+    check(
+        "health reports a real frame age",
+        "frame_age_seconds" in body,
+        str(sorted(body.keys())),
+    )
+    check(
+        "health says the vision model is missing instead of ready",
+        body.get("tier1_edge_reflex") == "model_missing",
+        str(body.get("tier1_edge_reflex")),
+    )
+
+    # ------------------------------------------------- /analyse (safety core)
+    resp = client.post(
+        "/analyse",
+        data=json.dumps({"image": base64.b64encode(FAKE_JPEG).decode()}),
+        content_type="application/json",
+    )
+    body = resp.get_json() or {}
+    check(
+        "analyse accepts a JSON body without a 500 (the old NameError path)",
+        resp.status_code == 200,
+        f"status {resp.status_code}",
+    )
+    check(
+        "analyse does NOT claim success when no model ran",
+        body.get("success") is False,
+        f"success={body.get('success')}",
+    )
+    check(
+        "analyse never says the path is clear when it cannot see",
+        "clear" not in str(body.get("instruction", "")).lower(),
+        f"instruction={body.get('instruction')!r}",
+    )
+    check(
+        "analyse points at the cautious clip on failure",
+        body.get("audio_url") == "/audio/careful.wav",
+        f"audio_url={body.get('audio_url')}",
+    )
+    check(
+        "analyse flags itself degraded on failure",
+        body.get("degraded") is True,
+        str(body.get("degraded")),
+    )
+
+    resp = client.post("/analyse", data=b"tiny", content_type="image/jpeg")
+    check(
+        "analyse rejects an unusable payload with 400",
+        resp.status_code == 400,
+        str(resp.status_code),
+    )
+
+    resp = client.post("/analyse", data=FAKE_JPEG, content_type="image/jpeg")
+    body = resp.get_json() or {}
+    check(
+        "analyse of raw bytes is honest too",
+        body.get("success") is False and body.get("audio_url") == "/audio/careful.wav",
+        str(body),
+    )
+
+    # ------------------------------------------------------- /api/upload-frame
+    # The /analyse calls above stored a frame, so reset to the genuine
+    # "camera has never posted anything" state before asserting the 404.
+    server.LATEST_FRAME.unlink(missing_ok=True)
+    server.last_frame_timestamp = 0.0
+
+    resp = client.get("/api/latest-frame")
+    body = resp.get_json() or {}
+    check(
+        "latest-frame 404s before any frame exists",
+        resp.status_code == 404,
+        str(resp.status_code),
+    )
+    check(
+        "latest-frame says honestly that no frame was captured",
+        body.get("frame_age_seconds") == -1.0,
+        str(body),
+    )
+
+    resp = client.post("/api/upload-frame", data=FAKE_JPEG, content_type="image/jpeg")
+    body = resp.get_json() or {}
+    check("upload-frame stores a frame", body.get("ok") is True, str(body))
+    check(
+        "upload-frame wrote atomically to the isolated path",
+        server.LATEST_FRAME.is_file(),
+        str(server.LATEST_FRAME),
+    )
+    check(
+        "no half-written temp file is left behind",
+        not server.LATEST_FRAME.with_suffix(".jpg.tmp").exists(),
+    )
+
+    resp = client.get("/api/latest-frame")
+    check(
+        "latest-frame serves the stored frame",
+        resp.status_code == 200 and resp.data == FAKE_JPEG,
+        str(resp.status_code),
+    )
+    check(
+        "latest-frame reports its real age so clients can be honest",
+        "X-Frame-Age-Seconds" in resp.headers,
+        str(list(resp.headers.keys())),
+    )
+
+    resp = client.post("/api/upload-frame", data=b"nope", content_type="image/jpeg")
+    check(
+        "upload-frame rejects junk with 400",
+        resp.status_code == 400,
+        str(resp.status_code),
+    )
+
+    # ------------------------------------------------------------- /api/chat
+    resp = client.post(
+        "/api/chat",
+        data=json.dumps({"prompt": "describe what is in front of me", "lang": "en"}),
+        content_type="application/json",
+    )
+    body = resp.get_json() or {}
+    check("chat responds 200", resp.status_code == 200, str(resp.status_code))
+    check(
+        "chat reports degraded when the engine is not loaded",
+        body.get("degraded") is True,
+        str(body.get("degraded")),
+    )
+    check(
+        "chat does not claim sensors are monitoring when the Pi has none",
+        "monitoring your path" not in str(body.get("reply", "")).lower(),
+        f"reply={body.get('reply')!r}",
+    )
+    check(
+        "chat reply is never empty",
+        bool(str(body.get("reply", "")).strip()),
+        str(body),
+    )
+
+    resp = client.post("/api/chat", data="{}", content_type="application/json")
+    check(
+        "chat rejects an empty request with 400",
+        resp.status_code == 400,
+        str(resp.status_code),
+    )
+
+    # ------------------------------------------------------- /audio traversal
+    resp = client.get("/audio/clear.wav")
+    check(
+        "a real audio clip is still served",
+        resp.status_code == 200,
+        str(resp.status_code),
+    )
+
+    for attack in ("../../etc/passwd", "../../../etc/shadow", "..%2f..%2fetc%2fpasswd"):
+        resp = client.get(f"/audio/{attack}")
+        check(
+            f"audio traversal blocked: {attack}",
+            resp.status_code == 404,
+            f"status {resp.status_code}",
+        )
+
+    check(
+        "traversal guard returns None for an escaping path",
+        server._safe_clip_path("../../etc/passwd") is None,
+    )
+    check(
+        "traversal guard still allows a real clip",
+        server._safe_clip_path("clear.wav") is not None,
+    )
+    check(
+        "traversal guard rejects an absolute path",
+        server._safe_clip_path("/etc/passwd") is None,
+    )
+
+    # --------------------------------------------------------- voice and tts
+    resp = client.post("/api/voice", data=b"")
+    check(
+        "voice rejects an empty body with 400",
+        resp.status_code == 400,
+        str(resp.status_code),
+    )
+
+    resp = client.post("/api/voice", data=b"x" * 200)
+    check(
+        "voice without an engine returns 503, not a fake empty 200/500",
+        resp.status_code == 503,
+        str(resp.status_code),
+    )
+
+    resp = client.get("/api/tts?text=hello&lang=en")
+    check(
+        "tts without an engine reports unavailability",
+        resp.status_code in (500, 503),
+        str(resp.status_code),
+    )
+
+    resp = client.get("/api/tts")
+    check(
+        "tts without text is a 400",
+        resp.status_code == 400,
+        str(resp.status_code),
+    )
+
+    # ---------------------------------------------- vision steering direction
+    # tools/verify_wav.py pins what each clip actually says: left.wav is
+    # "Obstacle ahead. Move left." and right.wav is "Obstacle ahead. Move
+    # right." So a clip names the direction to MOVE to, never the side the
+    # hazard is on. The gateway used to choose the clip by searching the spoken
+    # sentence for the words "left" and "right", which was inverted for a hazard
+    # to one side: "Chair on your left. Path ahead is clear." matched "left" and
+    # played "Move left", telling a blind user to step into the chair.
+    vision_ai = None
+    try:
+        import vision_ai as _vision_ai
+
+        vision_ai = _vision_ai
+    except ImportError as exc:
+        check("vision_ai imports without numpy/PIL/onnxruntime/cv2", False, str(exc))
+
+    if vision_ai is not None:
+        check("vision_ai imports without numpy/PIL/onnxruntime/cv2", True)
+
+        def det(sector: str, norm_h: float = 0.4, rel_w: float = 0.2):
+            """One synthetic detection; no model or image needed."""
+            return vision_ai.Detection(
+                label="chair",
+                confidence=0.9,
+                box=(0.0, 0.0, 1.0, 1.0),
+                cx_norm=0.5,
+                norm_h=norm_h,
+                rel_w=rel_w,
+                sector=sector,
+                proximity="near",
+            )
+
+        check(
+            "a hazard on the LEFT steers the user RIGHT, never into it",
+            vision_ai.decide_audio([det("left")]) == "right",
+            vision_ai.decide_audio([det("left")]),
+        )
+        check(
+            "a hazard on the RIGHT steers the user LEFT, never into it",
+            vision_ai.decide_audio([det("right")]) == "left",
+            vision_ai.decide_audio([det("right")]),
+        )
+        check(
+            "something large dead ahead says STOP (stop.wav was unreachable before)",
+            vision_ai.decide_audio([det("center", norm_h=0.8)]) == "stop",
+            vision_ai.decide_audio([det("center", norm_h=0.8)]),
+        )
+        check(
+            "obstacle ahead with the left flank blocked sends the user right",
+            vision_ai.decide_audio([det("center"), det("left")]) == "right",
+        )
+        check(
+            "obstacle ahead with both flanks equally blocked does not invent a side",
+            vision_ai.decide_audio([det("center"), det("left"), det("right")]) == "careful",
+        )
+        check(
+            "obstacle ahead with open flanks says proceed carefully",
+            vision_ai.decide_audio([det("center")]) == "careful",
+        )
+        check(
+            "both flanks blocked but the path ahead open keeps the user straight",
+            vision_ai.decide_audio([det("left"), det("right")]) == "clear",
+        )
+        check(
+            "no detections at all says path clear",
+            vision_ai.decide_audio([]) == "clear",
+        )
+        check(
+            "every decision resolves to a clip the gateway can actually serve",
+            all(
+                server._safe_clip_path(Path(url).name) is not None
+                for url in vision_ai.AUDIO_CLIP_FOR.values()
+            ),
+            str(sorted(vision_ai.AUDIO_CLIP_FOR.items())),
+        )
+
+        params = list(inspect.signature(vision_ai.generate_sentence).parameters)
+        check(
+            "generate_sentence carries no fabricated 320x240 frame size",
+            params == ["detections"],
+            str(params),
+        )
+        check(
+            "a detection stores its width normalised against the real frame",
+            hasattr(vision_ai.Detection(label="x", confidence=0.0, box=(0.0,) * 4,
+                                        cx_norm=0.0, norm_h=0.0, rel_w=0.0,
+                                        sector="center", proximity="distant"), "rel_w"),
+        )
+        check(
+            "the gateway no longer picks a clip by grepping the sentence",
+            'elif "left" in ins_lower' not in (EDGE_DIR / "server.py").read_text(),
+        )
+
+    # ------------------------------------------------------------- apk route
+    resp = client.get("/download/apk")
+    check(
+        "apk route answers without a 500 (404 is fine when no APK is present)",
+        resp.status_code in (200, 404),
+        str(resp.status_code),
+    )
+
+    # ------------------------------------------- shared gateway under load
+    # A Pi with 1 GB of RAM buffers whole request bodies, has one physical
+    # microphone, one assistant conversation history and one shared frame file.
+    # None of that was protected, so these checks pin the protections.
+    check(
+        "the gateway caps how large an upload may be",
+        app.config.get("MAX_CONTENT_LENGTH") == server.MAX_UPLOAD_BYTES
+        and server.MAX_UPLOAD_BYTES > 0,
+        str(app.config.get("MAX_CONTENT_LENGTH")),
+    )
+
+    real_limit = app.config["MAX_CONTENT_LENGTH"]
+    app.config["MAX_CONTENT_LENGTH"] = 1024
+    resp = client.post("/api/voice", data=b"x" * 4096)
+    body = resp.get_json(silent=True) or {}
+    check(
+        "an oversized upload is refused with 413 JSON, not an HTML page",
+        resp.status_code == 413
+        and body.get("error") == "upload_too_large"
+        and body.get("ok") is False,
+        f"status {resp.status_code} body {sorted(body)}",
+    )
+    app.config["MAX_CONTENT_LENGTH"] = real_limit
+
+    # Two uploads at once must publish exactly one of the two payloads. With the
+    # old fixed temporary filename both writers shared "latest.jpg.tmp" and could
+    # publish a mixture, which detects garbage and then advises a wrong step.
+    # NOTE: this is a smoke test, not proof. Losing that race needs the two
+    # writes to actually overlap, and at 4 KB they rarely do - re-injecting the
+    # old code left this check green. The assertion that really pins the fix is
+    # the source check below it.
+    payload_a = b"\xff\xd8\xff\xe0" + b"A" * 4000 + b"\xff\xd9"
+    payload_b = b"\xff\xd8\xff\xe0" + b"B" * 4000 + b"\xff\xd9"
+    torn_rounds = 0
+    for _ in range(25):
+        workers = [
+            threading.Thread(target=server._store_frame, args=(payload_a,)),
+            threading.Thread(target=server._store_frame, args=(payload_b,)),
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        if server.LATEST_FRAME.read_bytes() not in (payload_a, payload_b):
+            torn_rounds += 1
+    check(
+        "concurrent frame uploads never publish a torn JPEG",
+        torn_rounds == 0,
+        f"{torn_rounds} of 25 rounds were torn",
+    )
+    check(
+        "no temporary frame files are left behind",
+        not list(server.LATEST_FRAME.parent.glob(".latest-*.jpg.tmp")),
+        str([f.name for f in server.LATEST_FRAME.parent.glob(".latest-*")]),
+    )
+
+    gateway_source = (EDGE_DIR / "server.py").read_text()
+    check(
+        "the frame temporary file is no longer one fixed name",
+        'with_suffix(".jpg.tmp")' not in gateway_source,
+    )
+    check(
+        "the single microphone is behind a mutex",
+        "with MIC_LOCK:" in gateway_source,
+    )
+    check(
+        "every stateful assistant turn is behind a mutex",
+        gateway_source.count("with ASSISTANT_LOCK:") >= 3,
+        str(gateway_source.count("with ASSISTANT_LOCK:")),
+    )
+    check(
+        "the gateway no longer promises the glasses warn independently",
+        "still warn you independently" not in gateway_source,
+    )
+
+    # ------------------------------------------ long replies stay out of URLs
+    # A whole answer percent-encoded into a query string is a multi-kilobyte URL:
+    # it gets rejected with 414 and it copies the user's exchange into every
+    # access log. Indic scripts roughly triple in size when encoded.
+    short_fields = server._tts_fields("Stop.", "en")
+    check(
+        "a short reply may still be spoken over a GET URL",
+        short_fields.get("tts_url") == "/api/tts?text=Stop.&lang=en",
+        str(short_fields),
+    )
+    long_fields = server._tts_fields("obstacle ahead " * 40, "en")
+    check(
+        "a long reply is not squeezed into a GET query string",
+        "tts_url" not in long_fields,
+        str(sorted(long_fields)),
+    )
+    indic_fields = server._tts_fields("\u0930\u0941\u0915\u093F\u090F " * 60, "hi")
+    check(
+        "a long Hindi reply is kept out of the URL as well",
+        "tts_url" not in indic_fields,
+        str(sorted(indic_fields)),
+    )
+    check(
+        "every reply is given a POST endpoint to be spoken from",
+        long_fields.get("tts_endpoint") == "/api/tts"
+        and short_fields.get("tts_endpoint") == "/api/tts"
+        and indic_fields.get("tts_endpoint") == "/api/tts",
+    )
+    check(
+        "an offered GET URL is short enough to survive proxies",
+        all(
+            len(server._tts_fields(text, "en").get("tts_url", "")) < 1500
+            for text in ("Stop.", "x" * server.TTS_URL_TEXT_LIMIT)
+        ),
+    )
+    resp = client.post(
+        "/api/chat",
+        data=json.dumps({"prompt": "hello", "lang": "en"}),
+        content_type="application/json",
+    )
+    body = resp.get_json() or {}
+    check(
+        "/api/chat advertises the POST speech endpoint",
+        body.get("tts_endpoint") == "/api/tts",
+        str(sorted(body)),
+    )
+
+    # ------------------------------------- no unverifiable safety assurances
+    # The offline brain answers "can I walk?" and "is it safe?" from a Pi with no
+    # sensors attached and no way to know whether any glasses are switched on,
+    # charged or being worn. Two replies used to assert safety anyway: "You are
+    # safe and doing great" to anyone who said they were scared or tired, and a
+    # promise that the path was actively monitored. Both are now conditional, and
+    # these checks keep them that way.
+    forbidden_assurances = [
+        "You are safe",
+        "actively monitored",
+        "monitoring your path",
+        "आप बिल्कुल सुरक्षित",
+    ]
+    offline_brain = (EDGE_DIR / "jarvis_voice.py").read_text()
+    for phrase in forbidden_assurances:
+        check(
+            f"the offline brain never asserts {phrase!r}",
+            phrase not in offline_brain,
+        )
+    check(
+        "the mobility answer is conditional on the glasses being on",
+        "If your glasses are on and charged" in offline_brain,
+    )
+    check(
+        "the mobility answer admits it cannot confirm the connection",
+        "cannot confirm your glasses are" in offline_brain,
+    )
+
+    web_brain = REPO_ROOT / "src" / "services" / "assistantBrain.ts"
+    if web_brain.is_file():
+        web_text = web_brain.read_text()
+        for phrase in forbidden_assurances:
+            check(
+                f"the web offline brain never asserts {phrase!r}",
+                phrase not in web_text,
+            )
+
+    # ------------------------------------------- Vercel speech function (/api/tts)
+    # The Android app speaks through https://blindsightai.vercel.app/api/tts, so
+    # this file is the primary voice of the product on a phone. It lives outside
+    # edge_server/ and nothing else tested it: its voice map offered Tamil,
+    # Telugu, Spanish and French - languages no client can select - while
+    # omitting Punjabi, so a lang=pa request was answered by an American English
+    # voice reading Gurmukhi text.
+    tts_path = REPO_ROOT / "api" / "tts.py"
+    tts_module = None
+    if tts_path.is_file():
+        spec = importlib.util.spec_from_file_location("vercel_tts", tts_path)
+        tts_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tts_module)
+        check("api/tts.py loads without edge_tts installed", True)
+    else:
+        check("api/tts.py exists", False, str(tts_path))
+
+    if tts_module is not None:
+        probe = tts_module.handler.__new__(tts_module.handler)
+        shipped = {
+            "en": "en-US-AriaNeural",
+            "hi": "hi-IN-SwaraNeural",
+            "pa": "pa-IN-OjasNeural",
+            "bn": "bn-IN-TanishaaNeural",
+        }
+        for code, voice in shipped.items():
+            check(
+                f"lang={code} resolves to its own neural voice",
+                probe._resolve_voice("", code) == voice,
+                probe._resolve_voice("", code),
+            )
+        check(
+            "an unsupported language falls back to English, not to an invented voice",
+            probe._resolve_voice("", "ta") == "en-US-AriaNeural"
+            and probe._resolve_voice("", "fr") == "en-US-AriaNeural",
+        )
+        check(
+            "an explicit neural voice overrides the language default",
+            probe._resolve_voice("pa-IN-OjasNeural", "en") == "pa-IN-OjasNeural",
+        )
+        check(
+            "speech generation is bounded below Vercel's 10 s function limit",
+            0 < tts_module.TTS_TIMEOUT_SECONDS < 10.0,
+            str(tts_module.TTS_TIMEOUT_SECONDS),
+        )
+        tts_source = tts_path.read_text()
+        check(
+            "the health probe reports the engine it actually has",
+            "'BlindSight Edge-TTS active' if healthy" in tts_source
+            and "if not HAS_EDGE:" in tts_source,
+        )
+        check(
+            "the voice map no longer advertises languages the app does not ship",
+            "ta-IN-PallaviNeural" not in tts_source
+            and "fr-FR-HenriNeural" not in tts_source,
+        )
+
+    # ------------------------------------------------- published update feed
+    # The Android app decides whether to offer an update from this file, then
+    # downloads apkUrl and hands it to the package installer. So the file has to
+    # describe the APK that is actually in the repository, checksum included.
+    version_file = REPO_ROOT / "public" / "version.json"
+    version_doc = None
+    try:
+        version_doc = json.loads(version_file.read_text())
+        check("public/version.json parses", True)
+    except (OSError, ValueError) as exc:
+        check("public/version.json parses", False, str(exc))
+
+    if version_doc is not None:
+        for key in ("versionCode", "versionName", "apkUrl", "apkBytes", "apkSha256"):
+            check(
+                f"version.json advertises {key}",
+                key in version_doc,
+                str(sorted(version_doc)),
+            )
+        check(
+            "versionCode is a positive integer",
+            isinstance(version_doc.get("versionCode"), int)
+            and version_doc["versionCode"] > 0,
+            str(version_doc.get("versionCode")),
+        )
+        check(
+            "apkUrl is the version-neutral download, not a frozen filename",
+            version_doc.get("apkUrl")
+            == "https://blindsightai.vercel.app/BlindSight.apk",
+            str(version_doc.get("apkUrl")),
+        )
+
+        apk_file = REPO_ROOT / "public" / "BlindSight-testing.apk"
+        if apk_file.is_file():
+            real_bytes = apk_file.stat().st_size
+            digest = hashlib.sha256()
+            with apk_file.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+            check(
+                "advertised apkBytes is the size of the APK in the repo",
+                version_doc.get("apkBytes") == real_bytes,
+                f"advertised {version_doc.get('apkBytes')} real {real_bytes}",
+            )
+            check(
+                "an APK is published with a checksum the app can verify",
+                bool(str(version_doc.get("apkSha256", "")).strip()),
+            )
+            check(
+                "advertised apkSha256 matches the APK the updater downloads",
+                str(version_doc.get("apkSha256", "")).lower() == digest.hexdigest(),
+                f"advertised {version_doc.get('apkSha256')} real {digest.hexdigest()}",
+            )
+
+    # ---------------------------------------------------------------- report
+    failures = [r for r in RESULTS if not r[1].startswith("PASS")]
+    for name, outcome in RESULTS:
+        print(f"[{outcome.split()[0]:4}] {name}"
+              + ("" if outcome == "PASS" else f" -> {outcome[5:]}"))
+    print(f"\n{len(RESULTS) - len(failures)}/{len(RESULTS)} edge-server checks passed")
+
+    with contextlib.suppress(OSError):
+        Path(server.LATEST_FRAME).unlink(missing_ok=True)
+        Path(tmpdir).rmdir()
+
+    if failures:
+        print("EDGE SERVER SAFETY CONTRACT BROKEN - do not ship.")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
