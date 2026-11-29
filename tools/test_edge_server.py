@@ -34,6 +34,7 @@ import base64
 import contextlib
 import hashlib
 import importlib
+import importlib.util
 import inspect
 import json
 import sys
@@ -561,6 +562,63 @@ def main() -> int:
                 f"the web offline brain never asserts {phrase!r}",
                 phrase not in web_text,
             )
+
+    # ------------------------------------------- Vercel speech function (/api/tts)
+    # The Android app speaks through https://blindsightai.vercel.app/api/tts, so
+    # this file is the primary voice of the product on a phone. It lives outside
+    # edge_server/ and nothing else tested it: its voice map offered Tamil,
+    # Telugu, Spanish and French - languages no client can select - while
+    # omitting Punjabi, so a lang=pa request was answered by an American English
+    # voice reading Gurmukhi text.
+    tts_path = REPO_ROOT / "api" / "tts.py"
+    tts_module = None
+    if tts_path.is_file():
+        spec = importlib.util.spec_from_file_location("vercel_tts", tts_path)
+        tts_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tts_module)
+        check("api/tts.py loads without edge_tts installed", True)
+    else:
+        check("api/tts.py exists", False, str(tts_path))
+
+    if tts_module is not None:
+        probe = tts_module.handler.__new__(tts_module.handler)
+        shipped = {
+            "en": "en-US-AriaNeural",
+            "hi": "hi-IN-SwaraNeural",
+            "pa": "pa-IN-OjasNeural",
+            "bn": "bn-IN-TanishaaNeural",
+        }
+        for code, voice in shipped.items():
+            check(
+                f"lang={code} resolves to its own neural voice",
+                probe._resolve_voice("", code) == voice,
+                probe._resolve_voice("", code),
+            )
+        check(
+            "an unsupported language falls back to English, not to an invented voice",
+            probe._resolve_voice("", "ta") == "en-US-AriaNeural"
+            and probe._resolve_voice("", "fr") == "en-US-AriaNeural",
+        )
+        check(
+            "an explicit neural voice overrides the language default",
+            probe._resolve_voice("pa-IN-OjasNeural", "en") == "pa-IN-OjasNeural",
+        )
+        check(
+            "speech generation is bounded below Vercel's 10 s function limit",
+            0 < tts_module.TTS_TIMEOUT_SECONDS < 10.0,
+            str(tts_module.TTS_TIMEOUT_SECONDS),
+        )
+        tts_source = tts_path.read_text()
+        check(
+            "the health probe reports the engine it actually has",
+            "'BlindSight Edge-TTS active' if healthy" in tts_source
+            and "if not HAS_EDGE:" in tts_source,
+        )
+        check(
+            "the voice map no longer advertises languages the app does not ship",
+            "ta-IN-PallaviNeural" not in tts_source
+            and "fr-FR-HenriNeural" not in tts_source,
+        )
 
     # ------------------------------------------------- published update feed
     # The Android app decides whether to offer an update from this file, then
