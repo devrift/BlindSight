@@ -492,6 +492,7 @@ def get_audio_clip(filename):
     return jsonify(error="Audio clip not found"), 404
 
 
+@app.route("/BlindSight.apk", methods=["GET"])
 @app.route("/BlindSight-v1.0.0.apk", methods=["GET"])
 @app.route("/BlindSight-testing.apk", methods=["GET"])
 @app.route("/download/apk", methods=["GET"])

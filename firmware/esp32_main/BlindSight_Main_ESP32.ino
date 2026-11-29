@@ -293,9 +293,18 @@ void playWavStream(HTTPClient &http) {
 
 void playFile(const char *path) {
   File f = LittleFS.open(path, "r");
-  if (!f) return;
+  if (!f) {
+    // Silence with no reason is indistinguishable from a dead amplifier or a
+    // filesystem that was never uploaded. Say which, on the serial console.
+    Serial.printf("DEGRADED: voice clip missing from LittleFS: %s\n", path);
+    return;
+  }
   uint8_t h[44];
-  if (f.read(h, 44) != 44) { f.close(); return; }
+  if (f.read(h, 44) != 44) {
+    Serial.printf("DEGRADED: voice clip has no usable WAV header: %s\n", path);
+    f.close();
+    return;
+  }
   i2s_set_sample_rates(I2S_NUM_0, CLIP_SAMPLE_RATE);
   uint8_t b[512];
   while (f.available()) {
@@ -315,11 +324,30 @@ float distanceCM(int t, int e) {
   return d ? d * 0.0343 / 2 : 999;
 }
 
+// An HC-SR04 gives no electrical "I am alive" signal, unlike the VL53L0X in the
+// glasses variant: a no-echo reading (999) means either "nothing within ~5 m" or
+// "this sensor is unplugged". A single button press cannot tell those apart, so
+// the old code answered "Path clear." even with all three sensors disconnected -
+// the most dangerous thing a mobility aid can say. Consecutive fully-silent
+// presses are now reported honestly. One clear reading still says "Path clear.",
+// so normal open-space use is unchanged. No pin, timing or wiring change.
+constexpr int SILENT_PRESS_LIMIT = 2;
+
 const char *quickRule() {
+  static int silentPressStreak = 0;
   float l = distanceCM(TRIG_L, ECHO_L); delay(55);
   float c = distanceCM(TRIG_C, ECHO_C); delay(55);
   float r = distanceCM(TRIG_R, ECHO_R);
   Serial.printf("L=%.0f C=%.0f R=%.0f cm\n", l, c, r);
+  if (l >= 999 && c >= 999 && r >= 999) {
+    silentPressStreak++;
+    if (silentPressStreak >= SILENT_PRESS_LIMIT) {
+      Serial.println("DEGRADED: no echo from any sensor on consecutive checks - refusing to claim clear");
+      return "Nothing detected. Sensors unverified. Proceed carefully.";
+    }
+  } else {
+    silentPressStreak = 0;
+  }
   if (c < 25) return "Obstacle critical. Stop.";
   if (c < 45) return l > r ? "Obstacle ahead. Move left." : "Obstacle ahead. Move right.";
   if (l < 45) return "Obstacle on left. Move right.";
@@ -374,11 +402,24 @@ void uploadAndPlay() {
   Serial.printf("AI %d: %s\n", code, reply.c_str());
 
   String audioPath = (code == 200) ? audioPathFromReply(reply) : String();
-  if (audioPath.length()) {
+  if (!audioPath.length()) {
+    // The vision tier did not answer: network down, server error, or an honest
+    // success=false. The old code stayed silent after "analysing", which left
+    // the user guessing whether anything happened. Unknown is never announced
+    // as clear, so fall back to the cautious clip.
+    Serial.printf("DEGRADED: no audio clip from the edge server (http %d)\n", code);
+    playFile("/careful.wav");
+  } else {
     HTTPClient audio;
     audio.setTimeout(HTTP_TIMEOUT_MS);
     audio.begin(baseUrl() + audioPath);
-    if (audio.GET() == 200) playWavStream(audio);
+    int got = audio.GET();
+    if (got == 200) {
+      playWavStream(audio);
+    } else {
+      Serial.printf("DEGRADED: could not fetch %s (http %d)\n", audioPath.c_str(), got);
+      playFile("/careful.wav");
+    }
     audio.end();
   }
   acceptingFrame = true;

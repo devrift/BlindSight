@@ -148,7 +148,9 @@ Append actions cleanly when requested:
           const content = data?.choices?.[0]?.message?.content?.trim();
           const latency = Math.round(performance.now() - t0);
           if (content) {
-            ReflexService.recordCapture(latency, imageDataUrl ? Math.round(imageDataUrl.length * 0.75) : 800, 30, `Groq ${model}`);
+            // 0 tokens: Groq's reply is not inspected for usage here, and a made-up
+            // number would be presented to the user as a measurement.
+            ReflexService.recordCapture(latency, imageDataUrl ? Math.round(imageDataUrl.length * 0.75) : 800, 0, `Groq ${model}`);
             return content;
           }
         }
@@ -291,7 +293,7 @@ Append actions cleanly when requested:
             const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
             const latency = Math.round(performance.now() - t0);
             if (text && text.trim()) {
-              ReflexService.recordCapture(latency, payloadBytes, 32, model);
+              ReflexService.recordCapture(latency, payloadBytes, 0, model);
               return text.trim();
             }
           } else if (res.status === 429) {

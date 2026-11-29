@@ -70,7 +70,8 @@ data class UiState(
     val showHistoryDialog: Boolean = false,
     val showTelemetryModal: Boolean = false,
     val bleLink: String = "off",
-    val bleLastRule: String = ""
+    val bleLastRule: String = "",
+    val bleError: String = ""
 )
 
 class BlindSightViewModel(application: Application) : AndroidViewModel(application) {
@@ -99,6 +100,9 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
 
     private var isUserCommandActive = false
 
+    // The same Bluetooth failure must not be announced twice in a row.
+    private var lastSpokenBleError: String? = null
+
     init {
         val prefs = application.getSharedPreferences("blindsight_app_prefs", Context.MODE_PRIVATE)
         val sTap = TactileAction.entries.find { it.name == prefs.getString("tactile_single_tap", TactileAction.START_LISTENING.name) } ?: TactileAction.START_LISTENING
@@ -125,6 +129,28 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                     _uiState.value = _uiState.value.copy(bleLastRule = ev.rule)
                     speak(ev.rule)  // audio from the phone, through the user's earphones
                 }
+            }
+        }
+        // Fail loudly: a Bluetooth failure that only changes a label on screen is
+        // invisible to a blind user, and the warnings then simply never arrive.
+        viewModelScope.launch {
+            glassesBle.lastError.collect { err ->
+                val text = err.orEmpty()
+                _uiState.value = _uiState.value.copy(bleError = text)
+                if (text.isNotBlank() && text != lastSpokenBleError) {
+                    lastSpokenBleError = text
+                    speak(text)
+                } else if (text.isBlank()) {
+                    lastSpokenBleError = null
+                }
+            }
+        }
+        viewModelScope.launch {
+            glassesBle.provisionState.collect { st ->
+                if (st == com.example.service.GlassesBleClient.ProvisionState.Accepted) {
+                    speak("Setup details sent to the glasses. They are restarting to join the network.")
+                }
+                // Rejected already carries its own spoken reason via lastError.
             }
         }
 
@@ -1329,6 +1355,33 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun connectGlassesBle() = glassesBle.connect()
+
+    fun disconnectGlassesBle() = glassesBle.disconnect()
+
+    /** Permissions this Android version really needs to find the glasses. */
+    fun blePermissions(): Array<String> =
+        com.example.service.GlassesBleClient.requiredPermissions()
+
+    /**
+     * Sends Wi-Fi + Pi address to the glasses over BLE. The phone keeps its own
+     * network the whole time, which is why this exists instead of the captive
+     * portal (joining the ESP32 hotspot used to drop the phone's internet).
+     */
+    fun provisionGlasses(ssid: String, password: String, edgeIp: String, edgePort: Int) {
+        val sent = glassesBle.provision(ssid, password, edgeIp, edgePort)
+        if (sent) {
+            hapticHelper.vibrateConfirm()
+            speak("Sending the network details to the glasses.")
+        }
+        // When sent is false the client already produced a spoken reason.
+    }
+
+    fun announceBlePermissionDenied() {
+        val msg = "Bluetooth permission was not granted, so this phone cannot hear the " +
+            "glasses warnings. Allow Bluetooth in the permission prompt, then tap Connect again."
+        _uiState.value = _uiState.value.copy(bleError = msg)
+        speak(msg)
+    }
 
     fun speak(text: String, onDone: (() -> Unit)? = null) {
         _uiState.value = _uiState.value.copy(

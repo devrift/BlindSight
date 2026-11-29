@@ -16,8 +16,11 @@ android {
     applicationId = "com.blindsight.companion"
     minSdk = 26
     targetSdk = 36
-    versionCode = 37
-    versionName = "1.0.0"
+    // CI passes -PbsVersionCode/-PbsVersionName so every main build outranks the
+    // last one. Both used to be frozen here at 37/"1.0.0", which is why the app's
+    // update check (remote versionCode > local) could never fire.
+    versionCode = (project.findProperty("bsVersionCode") as? String)?.toIntOrNull() ?: 37
+    versionName = (project.findProperty("bsVersionName") as? String) ?: "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

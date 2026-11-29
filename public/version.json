@@ -1,6 +1,10 @@
 {
-  "versionCode": 37,
-  "versionName": "1.0.0",
-  "apkUrl": "https://blindsightai.vercel.app/BlindSight-v1.0.0.apk",
-  "releaseNotes": "BlindSight v1.0.0 Build 37: Reverted networking to solid Build 31 pure direct connection model. Removed manual IP text entry; added direct blindsight-setup one-tap connection (192.168.4.1) and embedded in-app ESP Wi-Fi Setup Portal (192.168.4.1) in Settings."
+  "versionCode": 100,
+  "versionName": "1.5.0",
+  "apkUrl": "https://blindsightai.vercel.app/BlindSight.apk",
+  "apkBytes": 22987285,
+  "releaseNotes": "Update pipeline fixed: CI now publishes a monotonic versionCode so the app can detect updates",
+  "builtAt": "2026-11-29T07:23:20Z",
+  "commit": "cddc64108b0119951fae2824cdbfc4da1ecba785",
+  "sourceHash": "b6d7998d01c2b06c9aa3306cf29c10bc3df0b233569629865600dfd7e3e055ad"
 }

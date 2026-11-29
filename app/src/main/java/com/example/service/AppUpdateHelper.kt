@@ -61,7 +61,11 @@ class AppUpdateHelper(private val context: Context) {
                     val json = JSONObject(rawJson)
                     val remoteVersionCode = json.optInt("versionCode", currentVersionCode)
                     val remoteVersionName = json.optString("versionName", currentVersionName)
-                    val apkUrl = json.optString("apkUrl", "https://blindsightai.vercel.app/BlindSight-v1.0.0.apk")
+                    // Version-neutral URL: Vercel rewrites it to the newest CI
+                    // build. The old default named a frozen v1.0.0 file, so a
+                    // missing apkUrl field would have installed an OLDER build -
+                    // and Android rejects that as a downgrade.
+                    val apkUrl = json.optString("apkUrl", "https://blindsightai.vercel.app/BlindSight.apk")
                     val releaseNotes = json.optString("releaseNotes", "Bug fixes and performance improvements.")
 
                     if (remoteVersionCode > currentVersionCode) {
