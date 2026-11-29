@@ -74,7 +74,19 @@ jobs:
               # Gradle's own "What went wrong" block is included because a
               # configuration failure never reaches the Kotlin compiler.
               sed -e 's/\x1b\[[0-9;]*m//g' /tmp/gradle-build.log > /tmp/gradle-clean.log
-              grep -E "^e: |FAILURE:|What went wrong|Execution failed|Caused by:|error:|FAILED" /tmp/gradle-clean.log | head -30 | sed 's/^/::error::/'
+              # Grepping for headings is not enough, and this step proved it: a
+              # failure surfaced as exactly three annotations - "FAILURE: Build
+              # failed with an exception.", "* What went wrong:" and "BUILD FAILED
+              # in 21s" - because "What went wrong" is only a heading. The cause is
+              # the sentence after it, and that sentence matches no keyword, so a
+              # configuration or dependency failure stayed invisible. Print the
+              # block, not the heading. Kotlin diagnostics are separate because
+              # they appear earlier in the log and do not repeat at the end.
+              # Kept short on purpose: GitHub caps the annotations a step can
+              # carry, and a wall of text loses the one line that matters.
+              { grep -A 10 -E "^\* What went wrong:" /tmp/gradle-clean.log | head -11
+                grep -E "^e: |error:|Caused by:|Could not resolve|Execution failed" /tmp/gradle-clean.log | head -6
+              } | sed 's/^/::error::/'
               exit 1
             }
 
