@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import hashlib
 import importlib
 import inspect
 import json
@@ -400,6 +401,60 @@ def main() -> int:
         resp.status_code in (200, 404),
         str(resp.status_code),
     )
+
+    # ------------------------------------------------- published update feed
+    # The Android app decides whether to offer an update from this file, then
+    # downloads apkUrl and hands it to the package installer. So the file has to
+    # describe the APK that is actually in the repository, checksum included.
+    version_file = REPO_ROOT / "public" / "version.json"
+    version_doc = None
+    try:
+        version_doc = json.loads(version_file.read_text())
+        check("public/version.json parses", True)
+    except (OSError, ValueError) as exc:
+        check("public/version.json parses", False, str(exc))
+
+    if version_doc is not None:
+        for key in ("versionCode", "versionName", "apkUrl", "apkBytes", "apkSha256"):
+            check(
+                f"version.json advertises {key}",
+                key in version_doc,
+                str(sorted(version_doc)),
+            )
+        check(
+            "versionCode is a positive integer",
+            isinstance(version_doc.get("versionCode"), int)
+            and version_doc["versionCode"] > 0,
+            str(version_doc.get("versionCode")),
+        )
+        check(
+            "apkUrl is the version-neutral download, not a frozen filename",
+            version_doc.get("apkUrl")
+            == "https://blindsightai.vercel.app/BlindSight.apk",
+            str(version_doc.get("apkUrl")),
+        )
+
+        apk_file = REPO_ROOT / "public" / "BlindSight-testing.apk"
+        if apk_file.is_file():
+            real_bytes = apk_file.stat().st_size
+            digest = hashlib.sha256()
+            with apk_file.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+            check(
+                "advertised apkBytes is the size of the APK in the repo",
+                version_doc.get("apkBytes") == real_bytes,
+                f"advertised {version_doc.get('apkBytes')} real {real_bytes}",
+            )
+            check(
+                "an APK is published with a checksum the app can verify",
+                bool(str(version_doc.get("apkSha256", "")).strip()),
+            )
+            check(
+                "advertised apkSha256 matches the APK the updater downloads",
+                str(version_doc.get("apkSha256", "")).lower() == digest.hexdigest(),
+                f"advertised {version_doc.get('apkSha256')} real {digest.hexdigest()}",
+            )
 
     # ---------------------------------------------------------------- report
     failures = [r for r in RESULTS if not r[1].startswith("PASS")]

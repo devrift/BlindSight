@@ -15,13 +15,19 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import kotlin.concurrent.thread
 
 data class UpdateInfo(
     val versionCode: Int,
     val versionName: String,
     val apkUrl: String,
-    val releaseNotes: String
+    val releaseNotes: String,
+    // Published size and checksum of the exact APK behind apkUrl. Both are
+    // optional so an older version.json still works, but when they are present
+    // the download is verified before the installer is ever launched.
+    val apkBytes: Long = 0L,
+    val apkSha256: String = ""
 )
 
 sealed class UpdateDownloadState {
@@ -67,13 +73,17 @@ class AppUpdateHelper(private val context: Context) {
                     // and Android rejects that as a downgrade.
                     val apkUrl = json.optString("apkUrl", "https://blindsightai.vercel.app/BlindSight.apk")
                     val releaseNotes = json.optString("releaseNotes", "Bug fixes and performance improvements.")
+                    val apkBytes = json.optLong("apkBytes", 0L)
+                    val apkSha256 = json.optString("apkSha256", "").trim()
 
                     if (remoteVersionCode > currentVersionCode) {
                         val info = UpdateInfo(
                             versionCode = remoteVersionCode,
                             versionName = remoteVersionName,
                             apkUrl = apkUrl,
-                            releaseNotes = releaseNotes
+                            releaseNotes = releaseNotes,
+                            apkBytes = apkBytes,
+                            apkSha256 = apkSha256
                         )
                         mainHandler.post { onResult(info) }
                     } else {
@@ -166,17 +176,63 @@ class AppUpdateHelper(private val context: Context) {
                     }
                 }
 
-                if (apkFile.exists() && apkFile.length() > 500000) {
+                // Verifying the download matters more than usual here: this file
+                // is handed straight to the Android package installer, and the
+                // user cannot inspect what they are about to run. Until now the
+                // only check was "bigger than 500 KB", which a truncated
+                // download or a cache serving an older build passes happily.
+                val actualBytes = apkFile.length()
+                val expectedBytes = info.apkBytes
+                val expectedHash = info.apkSha256.lowercase()
+
+                val sizeOk = actualBytes > 500_000L &&
+                    (expectedBytes <= 0L || actualBytes == expectedBytes)
+                val actualHash = if (sizeOk && expectedHash.isNotEmpty()) sha256Of(apkFile) else ""
+                // An empty actualHash means the checksum could not be computed,
+                // which must not be allowed to pass as a match.
+                val hashOk = expectedHash.isEmpty() || actualHash == expectedHash
+
+                if (sizeOk && hashOk) {
                     mainHandler.post {
                         onReady(apkFile)
                     }
                 } else {
-                    mainHandler.post { onError("Corrupted APK file downloaded.") }
+                    apkFile.delete()
+                    val reason = when {
+                        actualBytes <= 500_000L ->
+                            "the download was only $actualBytes bytes"
+                        expectedBytes > 0L && actualBytes != expectedBytes ->
+                            "expected $expectedBytes bytes but received $actualBytes"
+                        else ->
+                            "the file checksum did not match the published build"
+                    }
+                    Log.e(tag, "Refusing to install update: $reason")
+                    mainHandler.post {
+                        onError("Update refused because $reason. Your installed version is unchanged.")
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(tag, "Failed downloading update: ${e.message}", e)
                 mainHandler.post { onError(e.message ?: "Failed downloading update") }
             }
+        }
+    }
+
+    /** SHA-256 of a file as lowercase hex, or "" if it could not be computed. */
+    private fun sha256Of(file: File): String {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(8192)
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    digest.update(buffer, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+        } catch (e: Exception) {
+            Log.e(tag, "Could not checksum the downloaded APK: ${e.message}", e)
+            ""
         }
     }
 

@@ -38,6 +38,7 @@ version.json advertises the new one. When writing this file by hand, pass
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from datetime import UTC, datetime
@@ -48,6 +49,15 @@ from pathlib import Path
 DEFAULT_APK_URL = "https://blindsightai.vercel.app/BlindSight.apk"
 
 
+def sha256_of(path: Path) -> str:
+    """Checksum the APK in 1 MB chunks; a 23 MB file is read once."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def build_payload(
     version_code: int,
     version_name: str,
@@ -56,6 +66,7 @@ def build_payload(
     apk_url: str,
     commit: str,
     source_hash: str = "",
+    apk_sha256: str = "",
 ) -> dict:
     """Assemble the version document. Kept pure so it can be tested directly."""
     return {
@@ -63,6 +74,11 @@ def build_payload(
         "versionName": version_name,
         "apkUrl": apk_url,
         "apkBytes": apk_bytes,
+        # Checksum of exactly this APK. The Android updater recomputes it after
+        # downloading and refuses to install a file that does not match, so a
+        # truncated download or a cache serving an older build is rejected
+        # instead of handed to the package installer.
+        "apkSha256": apk_sha256,
         "releaseNotes": notes,
         "builtAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "commit": commit,
@@ -107,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         notes=args.notes.strip()[:300] or "Bug fixes and reliability improvements.",
         apk_bytes=size,
         apk_url=args.apk_url,
+        apk_sha256=sha256_of(apk),
         commit=args.commit,
         source_hash=args.source_hash,
     )
