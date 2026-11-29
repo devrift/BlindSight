@@ -33,6 +33,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import importlib
+import inspect
 import json
 import sys
 import tempfile
@@ -298,6 +299,99 @@ def main() -> int:
         resp.status_code == 400,
         str(resp.status_code),
     )
+
+    # ---------------------------------------------- vision steering direction
+    # tools/verify_wav.py pins what each clip actually says: left.wav is
+    # "Obstacle ahead. Move left." and right.wav is "Obstacle ahead. Move
+    # right." So a clip names the direction to MOVE to, never the side the
+    # hazard is on. The gateway used to choose the clip by searching the spoken
+    # sentence for the words "left" and "right", which was inverted for a hazard
+    # to one side: "Chair on your left. Path ahead is clear." matched "left" and
+    # played "Move left", telling a blind user to step into the chair.
+    vision_ai = None
+    try:
+        import vision_ai as _vision_ai
+
+        vision_ai = _vision_ai
+    except ImportError as exc:
+        check("vision_ai imports without numpy/PIL/onnxruntime/cv2", False, str(exc))
+
+    if vision_ai is not None:
+        check("vision_ai imports without numpy/PIL/onnxruntime/cv2", True)
+
+        def det(sector: str, norm_h: float = 0.4, rel_w: float = 0.2):
+            """One synthetic detection; no model or image needed."""
+            return vision_ai.Detection(
+                label="chair",
+                confidence=0.9,
+                box=(0.0, 0.0, 1.0, 1.0),
+                cx_norm=0.5,
+                norm_h=norm_h,
+                rel_w=rel_w,
+                sector=sector,
+                proximity="near",
+            )
+
+        check(
+            "a hazard on the LEFT steers the user RIGHT, never into it",
+            vision_ai.decide_audio([det("left")]) == "right",
+            vision_ai.decide_audio([det("left")]),
+        )
+        check(
+            "a hazard on the RIGHT steers the user LEFT, never into it",
+            vision_ai.decide_audio([det("right")]) == "left",
+            vision_ai.decide_audio([det("right")]),
+        )
+        check(
+            "something large dead ahead says STOP (stop.wav was unreachable before)",
+            vision_ai.decide_audio([det("center", norm_h=0.8)]) == "stop",
+            vision_ai.decide_audio([det("center", norm_h=0.8)]),
+        )
+        check(
+            "obstacle ahead with the left flank blocked sends the user right",
+            vision_ai.decide_audio([det("center"), det("left")]) == "right",
+        )
+        check(
+            "obstacle ahead with both flanks equally blocked does not invent a side",
+            vision_ai.decide_audio([det("center"), det("left"), det("right")]) == "careful",
+        )
+        check(
+            "obstacle ahead with open flanks says proceed carefully",
+            vision_ai.decide_audio([det("center")]) == "careful",
+        )
+        check(
+            "both flanks blocked but the path ahead open keeps the user straight",
+            vision_ai.decide_audio([det("left"), det("right")]) == "clear",
+        )
+        check(
+            "no detections at all says path clear",
+            vision_ai.decide_audio([]) == "clear",
+        )
+        check(
+            "every decision resolves to a clip the gateway can actually serve",
+            all(
+                server._safe_clip_path(Path(url).name) is not None
+                for url in vision_ai.AUDIO_CLIP_FOR.values()
+            ),
+            str(sorted(vision_ai.AUDIO_CLIP_FOR.items())),
+        )
+
+        params = list(inspect.signature(vision_ai.generate_sentence).parameters)
+        check(
+            "generate_sentence carries no fabricated 320x240 frame size",
+            params == ["detections"],
+            str(params),
+        )
+        check(
+            "a detection stores its width normalised against the real frame",
+            hasattr(vision_ai.Detection(label="x", confidence=0.0, box=(0.0,) * 4,
+                                        cx_norm=0.0, norm_h=0.0, rel_w=0.0,
+                                        sector="center", proximity="distant"), "rel_w"),
+        )
+        check(
+            "the gateway no longer picks a clip by grepping the sentence",
+            'elif "left" in ins_lower' not in (EDGE_DIR / "server.py").read_text(),
+        )
 
     # ------------------------------------------------------------- apk route
     resp = client.get("/download/apk")

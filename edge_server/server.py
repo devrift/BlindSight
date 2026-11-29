@@ -431,16 +431,12 @@ def analyse_frame():
         instruction = vision_ai.generate_sentence(detections)
         last_vision_description = instruction
 
-        audio_file = "/audio/clear.wav"
-        ins_lower = instruction.lower()
-        if "stop" in ins_lower or "danger" in ins_lower or "critical" in ins_lower:
-            audio_file = "/audio/stop.wav"
-        elif "left" in ins_lower:
-            audio_file = "/audio/left.wav"
-        elif "right" in ins_lower:
-            audio_file = "/audio/right.wav"
-        elif "careful" in ins_lower or "caution" in ins_lower:
-            audio_file = "/audio/careful.wav"
+        # The clip is chosen from the detections, not from words in the spoken
+        # sentence. Searching the prose inverted the direction whenever the
+        # hazard was to one side: "Chair on your left. Path ahead is clear."
+        # matched "left" and played "Obstacle ahead. Move left.", steering the
+        # user into the chair. left.wav/right.wav name the side to MOVE to.
+        audio_file = vision_ai.AUDIO_CLIP_FOR[vision_ai.decide_audio(detections)]
 
         return jsonify({
             "success": True,
