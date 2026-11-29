@@ -43,7 +43,13 @@ jobs:
       - name: Build debug APK
         # No --no-daemon: KSP2's shaded IntelliJ core needs daemon services and
         # crashes with "ApplicationManager.getApplication() is null" without it.
-        run: gradle assembleDebug --stacktrace > /tmp/gradle-build.log 2>&1
+        # Compiler errors are re-emitted as check-run annotations: Actions
+        # logs are unreachable from some dev environments, and the old ci-logs
+        # mirror branch got contested by local pushes (and made Vercel try to
+        # build a log-only branch).
+        run: |
+          set -o pipefail
+          gradle assembleDebug --stacktrace 2>&1 | tee /tmp/gradle-build.log || { grep -E "^e:|error:|FAILED" /tmp/gradle-build.log | head -15 | sed 's/^/::error::/'; exit 1; }
 
       - name: Upload build log (also on failure, for diagnosis)
         if: always()
@@ -53,19 +59,20 @@ jobs:
           path: /tmp/gradle-build.log
           if-no-files-found: error
 
-      # Actions log/artifact storage is unreachable from some dev environments;
-      # mirror the failure log into a ci-logs branch so it stays readable.
-      - name: Publish failure log to ci-logs branch
-        if: failure()
+      # Keep the APK that Vercel serves (public/BlindSight-testing.apk) in sync
+      # with every merge to main: copy the fresh build over it and commit.
+      # [skip ci] stops Actions recursion; Vercel still deploys on the push.
+      - name: Refresh testing APK on main
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: |
-          git config user.email "ci@blindsight.local"
-          git config user.name "CI log bot"
-          git checkout --orphan ci-logs
-          git rm -rfq . > /dev/null 2>&1 || true
-          cp /tmp/gradle-build.log gradle-build.log
-          git add gradle-build.log
-          git commit -q -m "ci log ${GITHUB_RUN_ID}"
-          git push -f origin ci-logs
+          cp app/build/outputs/apk/debug/app-debug.apk public/BlindSight-testing.apk
+          if ! git diff --quiet -- public/BlindSight-testing.apk; then
+            git config user.email "ci@blindsight.local"
+            git config user.name "CI APK bot"
+            git add public/BlindSight-testing.apk
+            git commit -q -m "chore: refresh testing APK from CI build ${GITHUB_RUN_ID} [skip ci]"
+            git push origin main
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

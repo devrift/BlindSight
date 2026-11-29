@@ -424,7 +424,10 @@ export const App: React.FC = () => {
     // Start Listening
     triggerHaptic(35);
     AudioService.unlockAudio();
-    AudioService.playEarcon('wake');
+    // NO earcon here on purpose: any sound in the ~300 ms before the
+    // recognizer opens steals Android audio focus and kills recognition
+    // (the v1/v2 field failure). Haptic + orb state are the cue instead.
+    setOrbState('listen');
 
     const win = typeof window !== 'undefined' ? (window as any) : null;
     const SpeechRecognitionClass = win?.SpeechRecognition || win?.webkitSpeechRecognition;
