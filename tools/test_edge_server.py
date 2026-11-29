@@ -478,6 +478,53 @@ def main() -> int:
         "still warn you independently" not in gateway_source,
     )
 
+    # ------------------------------------------ long replies stay out of URLs
+    # A whole answer percent-encoded into a query string is a multi-kilobyte URL:
+    # it gets rejected with 414 and it copies the user's exchange into every
+    # access log. Indic scripts roughly triple in size when encoded.
+    short_fields = server._tts_fields("Stop.", "en")
+    check(
+        "a short reply may still be spoken over a GET URL",
+        short_fields.get("tts_url") == "/api/tts?text=Stop.&lang=en",
+        str(short_fields),
+    )
+    long_fields = server._tts_fields("obstacle ahead " * 40, "en")
+    check(
+        "a long reply is not squeezed into a GET query string",
+        "tts_url" not in long_fields,
+        str(sorted(long_fields)),
+    )
+    indic_fields = server._tts_fields("\u0930\u0941\u0915\u093F\u090F " * 60, "hi")
+    check(
+        "a long Hindi reply is kept out of the URL as well",
+        "tts_url" not in indic_fields,
+        str(sorted(indic_fields)),
+    )
+    check(
+        "every reply is given a POST endpoint to be spoken from",
+        long_fields.get("tts_endpoint") == "/api/tts"
+        and short_fields.get("tts_endpoint") == "/api/tts"
+        and indic_fields.get("tts_endpoint") == "/api/tts",
+    )
+    check(
+        "an offered GET URL is short enough to survive proxies",
+        all(
+            len(server._tts_fields(text, "en").get("tts_url", "")) < 1500
+            for text in ("Stop.", "x" * server.TTS_URL_TEXT_LIMIT)
+        ),
+    )
+    resp = client.post(
+        "/api/chat",
+        data=json.dumps({"prompt": "hello", "lang": "en"}),
+        content_type="application/json",
+    )
+    body = resp.get_json() or {}
+    check(
+        "/api/chat advertises the POST speech endpoint",
+        body.get("tts_endpoint") == "/api/tts",
+        str(sorted(body)),
+    )
+
     # ------------------------------------------------- published update feed
     # The Android app decides whether to offer an update from this file, then
     # downloads apkUrl and hands it to the package installer. So the file has to

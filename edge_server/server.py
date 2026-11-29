@@ -72,6 +72,22 @@ last_frame_timestamp = 0.0
 VISION_UNAVAILABLE = "Vision analysis is unavailable. I cannot confirm what is ahead."
 VISION_FAILED = "Vision analysis failed. I cannot confirm the path is clear. Move carefully."
 
+# Putting a whole answer into a GET query string makes a URL of several
+# kilobytes once it is percent-encoded (Indic scripts triple in size). Servers
+# and proxies reject those with 414, and the user's own words plus the answer
+# land verbatim in every access log. Clients are given a POST endpoint instead;
+# a GET URL is only offered for a reply short enough to stay a comfortable URL.
+TTS_URL_TEXT_LIMIT = 180
+
+
+def _tts_fields(reply: str, lang: str) -> dict:
+    """How a client should turn one reply into speech."""
+    fields = {"tts_endpoint": "/api/tts"}
+    text = str(reply or "")
+    if len(text) <= TTS_URL_TEXT_LIMIT:
+        fields["tts_url"] = f"/api/tts?text={quote(text)}&lang={lang}"
+    return fields
+
 # Single place that writes the shared frame file. Writes are ATOMIC (tmp file +
 # os.replace) so /api/latest-frame can never serve a half-written JPEG while a
 # camera is still uploading - a torn frame would produce garbage detections.
@@ -366,7 +382,7 @@ def api_chat():
         "degraded": degraded,
         "vision_available": bool(vision_ctx),
         "frame_age_seconds": _frame_age_seconds(),
-        "tts_url": f"/api/tts?text={quote(reply)}&lang={lang}"
+        **_tts_fields(reply, lang),
     })
 
 
@@ -427,7 +443,7 @@ def api_listen_mic():
         "transcript": turn.get("transcript", ""),
         "reply": turn.get("reply", ""),
         "wake_detected": turn.get("wake_detected", False),
-        "tts_url": f"/api/tts?text={quote(turn.get('reply', ''))}&lang={lang}"
+        **_tts_fields(turn.get("reply", ""), lang),
     })
 
 

@@ -219,7 +219,10 @@ class TtsHelper(
         }
         val langParam = currentLanguage.code.split("-").first().lowercase()
 
-        val textToStream = cleanText.take(400)
+        // 400 characters is a URL limit, not a sentence boundary: take(400) used
+        // to slice the answer mid-word, and a blind user hears a sentence that
+        // simply stops, with no way to know anything was cut off.
+        val textToStream = shortenForStreaming(cleanText)
         val streamUrl = "https://blindsightai.vercel.app/api/tts?text=${URLEncoder.encode(textToStream, "UTF-8")}&voice=$voiceParam&lang=$langParam"
 
         val mainHandler = Handler(Looper.getMainLooper())
@@ -299,6 +302,40 @@ class TtsHelper(
                 speakOnDevice(cleanText)
             }
         }
+    }
+
+    /**
+     * Fit an answer inside the streaming URL limit without cutting it mid-word,
+     * and say out loud that it was shortened when it was.
+     *
+     * A reply that ends halfway through a sentence is worse than a shorter reply
+     * that announces itself: the listener cannot tell whether the assistant
+     * finished, was interrupted, or lost the network.
+     */
+    private fun shortenForStreaming(text: String, limit: Int = 400): String {
+        if (text.length <= limit) return text
+
+        val window = text.take(limit)
+        // Last sentence end inside the window. U+0964 is the danda that ends a
+        // sentence in Hindi, Punjabi and Bengali.
+        val sentenceEnd = maxOf(
+            window.lastIndexOf('.'),
+            window.lastIndexOf('?'),
+            window.lastIndexOf('!'),
+            window.lastIndexOf('\u0964')
+        )
+        val notice = when (currentLanguage) {
+            SupportedLanguage.HINDI -> " उत्तर छोटा किया गया है।"
+            SupportedLanguage.PUNJABI -> " ਜਵਾਬ ਛੋਟਾ ਕੀਤਾ ਗਿਆ ਹੈ।"
+            SupportedLanguage.BENGALI -> " উত্তর সংক্ষিপ্ত করা হয়েছে।"
+            SupportedLanguage.ENGLISH -> " I shortened that answer."
+        }
+        // The notice has to fit inside the limit too, or the URL overflows again.
+        val budget = (limit - notice.length).coerceAtLeast(limit / 2)
+        // Only honour the sentence boundary when it keeps most of the answer; a
+        // full stop in the first few words would throw the rest away.
+        val head = if (sentenceEnd > budget / 2) window.take(sentenceEnd + 1) else window
+        return head.trim().take(budget).trimEnd() + notice
     }
 
     private fun speakOnDevice(text: String) {
