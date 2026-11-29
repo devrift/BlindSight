@@ -2,6 +2,8 @@ package com.example.service
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -199,7 +201,21 @@ class AppUpdateHelper(private val context: Context) {
                 // which must not be allowed to pass as a match.
                 val hashOk = expectedHash.isEmpty() || actualHash == expectedHash
 
-                if (sizeOk && hashOk) {
+                // CI publishes a debug-signed build while gradle's release task
+                // signs with a different key. Android refuses to install an update
+                // whose certificate differs from the installed app's, and it says
+                // so with a cryptic system dialog, so check first and explain in
+                // words. Only a definite mismatch is refused: if either
+                // certificate cannot be read, the installer is left to decide,
+                // because blocking updates on a read failure would strand people
+                // on an old build.
+                val ownSignature = ownSigningCertificate()
+                val updateSignature = signingCertificateOf(apkFile)
+                val signatureConflict = ownSignature != null &&
+                    updateSignature != null &&
+                    ownSignature != updateSignature
+
+                if (sizeOk && hashOk && !signatureConflict) {
                     mainHandler.post {
                         onReady(apkFile)
                     }
@@ -210,8 +226,10 @@ class AppUpdateHelper(private val context: Context) {
                             "the download was only $actualBytes bytes"
                         expectedBytes > 0L && actualBytes != expectedBytes ->
                             "expected $expectedBytes bytes but received $actualBytes"
-                        else ->
+                        !hashOk ->
                             "the file checksum did not match the published build"
+                        else ->
+                            "it is signed with a different key than your installed app, so Android would refuse it"
                     }
                     Log.e(tag, "Refusing to install update: $reason")
                     mainHandler.post {
@@ -222,6 +240,64 @@ class AppUpdateHelper(private val context: Context) {
                 Log.e(tag, "Failed downloading update: ${e.message}", e)
                 mainHandler.post { onError(e.message ?: "Failed downloading update") }
             }
+        }
+    }
+
+    /** Lowercase SHA-256 of a signing certificate, or null when unreadable. */
+    private fun fingerprintOf(signature: Signature?): String? {
+        if (signature == null) return null
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+            digest.joinToString("") { byte -> "%02x".format(byte) }.ifEmpty { null }
+        } catch (e: Exception) {
+            Log.w(tag, "Could not fingerprint a signing certificate: ${e.message}")
+            null
+        }
+    }
+
+    /** This installed app's signing certificate, or null when unreadable. */
+    @Suppress("DEPRECATION")
+    private fun ownSigningCertificate(): String? {
+        return try {
+            val manager = context.packageManager
+            val signature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                manager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                ).signingInfo?.apkContentsSigners?.firstOrNull()
+            } else {
+                manager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNATURES
+                ).signatures?.firstOrNull()
+            }
+            fingerprintOf(signature)
+        } catch (e: Exception) {
+            Log.w(tag, "Could not read this app's signing certificate: ${e.message}")
+            null
+        }
+    }
+
+    /** The signing certificate of an APK on disk, or null when unreadable. */
+    @Suppress("DEPRECATION")
+    private fun signingCertificateOf(apkFile: File): String? {
+        return try {
+            val manager = context.packageManager
+            val signature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                manager.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )?.signingInfo?.apkContentsSigners?.firstOrNull()
+            } else {
+                manager.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.GET_SIGNATURES
+                )?.signatures?.firstOrNull()
+            }
+            fingerprintOf(signature)
+        } catch (e: Exception) {
+            Log.w(tag, "Could not read the update's signing certificate: ${e.message}")
+            null
         }
     }
 
