@@ -525,6 +525,43 @@ def main() -> int:
         str(sorted(body)),
     )
 
+    # ------------------------------------- no unverifiable safety assurances
+    # The offline brain answers "can I walk?" and "is it safe?" from a Pi with no
+    # sensors attached and no way to know whether any glasses are switched on,
+    # charged or being worn. Two replies used to assert safety anyway: "You are
+    # safe and doing great" to anyone who said they were scared or tired, and a
+    # promise that the path was actively monitored. Both are now conditional, and
+    # these checks keep them that way.
+    forbidden_assurances = [
+        "You are safe",
+        "actively monitored",
+        "monitoring your path",
+        "आप बिल्कुल सुरक्षित",
+    ]
+    offline_brain = (EDGE_DIR / "jarvis_voice.py").read_text()
+    for phrase in forbidden_assurances:
+        check(
+            f"the offline brain never asserts {phrase!r}",
+            phrase not in offline_brain,
+        )
+    check(
+        "the mobility answer is conditional on the glasses being on",
+        "If your glasses are on and charged" in offline_brain,
+    )
+    check(
+        "the mobility answer admits it cannot confirm the connection",
+        "cannot confirm your glasses are" in offline_brain,
+    )
+
+    web_brain = REPO_ROOT / "src" / "services" / "assistantBrain.ts"
+    if web_brain.is_file():
+        web_text = web_brain.read_text()
+        for phrase in forbidden_assurances:
+            check(
+                f"the web offline brain never asserts {phrase!r}",
+                phrase not in web_text,
+            )
+
     # ------------------------------------------------- published update feed
     # The Android app decides whether to offer an update from this file, then
     # downloads apkUrl and hands it to the package installer. So the file has to

@@ -738,18 +738,23 @@ class JarvisVoiceAssistant:
             return "I am feeling great and ready to assist you! How are you doing today?" if lang == "en" else "मैं बहुत अच्छा हूँ और आपकी मदद के लिए तैयार हूँ! आप कैसे हैं?"
 
         if any(k in norm for k in ["i am tired", "i feel lonely", "i am sad", "tired", "scared"]):
-            return "Take a deep breath and take your time. I am right here beside you. You are safe and doing great." if lang == "en" else "गहरी सांस लें और आराम करें। मैं हमेशा आपके साथ हूँ, आप बिल्कुल सुरक्षित हैं।"
+            return "Take a deep breath and take your time. I am right here beside you." if lang == "en" else "गहरी सांस लें और आराम से चलें। मैं आपके साथ हूँ।"
 
         # 5. Mobility & Safety Advice
         if any(k in norm for k in ["can i walk", "is it safe", "guide me", "how to walk"]):
-            # The gateway cannot know whether any glasses are connected, so it
-            # must not promise that the path "is actively monitored".
-            return ("Your glasses warn you on their own, without this server: stop under 25 centimetres, "
-                    "steer under 45, and proceed carefully within about a metre. I cannot see the path from here, "
-                    "so move at your own pace."
+            # The gateway cannot know whether any glasses are switched on,
+            # charged or being worn, so it may not promise that the path is
+            # monitored - and it may not tell someone asking "is it safe" that
+            # they are safe. The bands below are the product's design, offered
+            # conditionally, with the uncertainty stated out loud.
+            return ("If your glasses are on and charged, they warn you without this server: stop "
+                    "under 25 centimetres, steer under 45, and proceed carefully within about a "
+                    "metre. I cannot see the path from here and I cannot confirm your glasses are "
+                    "connected, so please move at your own pace."
                     if lang == "en" else
-                    "आपका चश्मा इस सर्वर के बिना भी चेतावनी देता है: 25 सेंटीमीटर से कम पर रुकें, 45 से कम पर मुड़ें, "
-                    "और लगभग एक मीटर के भीतर सावधानी से बढ़ें। मैं यहाँ से रास्ता नहीं देख सकता, इसलिए अपनी गति से चलें।")
+                    "यदि आपका चश्मा चालू और चार्ज है, तो वह इस सर्वर के बिना भी चेतावनी देता है: 25 सेंटीमीटर से कम पर रुकें, "
+                    "45 से कम पर मुड़ें, और लगभग एक मीटर के भीतर सावधानी से बढ़ें। मैं यहाँ से रास्ता नहीं "
+                    "देख सकता और यह पुष्टि नहीं कर सकता कि आपका चश्मा जुड़ा है, इसलिए कृपया अपनी गति से चलें।")
 
         # 6. General Knowledge & Facts
         if "capital of india" in norm or "bharat ki rajdhani" in norm:
