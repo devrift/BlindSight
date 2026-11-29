@@ -5,6 +5,8 @@ import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebViewClient
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -65,8 +67,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -792,6 +796,14 @@ fun EspWifiPortalDialog(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    // This dialog used to have no idea whether the page it was showing had
+    // loaded. With the default WebViewClient a failure leaves a blank white
+    // rectangle, which for a blind user is indistinguishable from success - and
+    // this is the one screen where getting stuck means the glasses can never be
+    // configured. The status below is announced by TalkBack as a live region.
+    var pageStatus by remember {
+        mutableStateOf("Opening the glasses setup page at 192.168.4.1.")
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -890,7 +902,26 @@ fun EspWifiPortalDialog(
                             settings.loadWithOverviewMode = true
                             settings.useWideViewPort = true
                             settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                            webViewClient = WebViewClient()
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    pageStatus = "The glasses setup page has loaded. " +
+                                        "Choose your Wi-Fi network and type its password."
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    // Only the main frame matters; a failed icon or
+                                    // stylesheet must not announce a dead portal.
+                                    if (request?.isForMainFrame != true) return
+                                    val code = error?.errorCode ?: -1
+                                    pageStatus = "Cannot reach the glasses at 192.168.4.1, error $code. " +
+                                        "Join the Wi-Fi network named BlindSight-Setup first, then press Reload. " +
+                                        "Your phone has no internet while it is joined to that network, which is expected."
+                                }
+                            }
                             loadUrl("http://192.168.4.1")
                             webViewRef = this
                         }
@@ -900,7 +931,24 @@ fun EspWifiPortalDialog(
 
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Note: Ensure your phone Wi-Fi is connected to 'blindsight-setup' before configuring credentials.",
+                text = pageStatus,
+                fontSize = 12.sp,
+                color = VividCyan,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    // Politely announce every change so a screen-reader user hears
+                    // that the page loaded, or exactly why it did not.
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                // SSIDs are case sensitive: the firmware opens "BlindSight-Setup",
+                // and this note used to say "blindsight-setup".
+                text = "Hold the glasses button for three seconds to open the portal. " +
+                    "Join the Wi-Fi network named BlindSight-Setup, then reload this page. " +
+                    "Your phone has no internet while joined to it, and the portal closes " +
+                    "by itself after three minutes.",
                 fontSize = 11.sp,
                 color = Color(0xFF94A3B8)
             )
