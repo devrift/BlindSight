@@ -33,6 +33,16 @@ jobs:
           python -m pip install --upgrade pip ruff
           ruff check tools/
 
+      # The Pi gateway tells a blind user whether the path ahead is clear, so a
+      # swallowed exception there is a safety bug. This used to be untested:
+      # `json` was never imported, every JSON /analyse post raised NameError,
+      # and the bare except answered "Path ahead appears clear." with
+      # success=true. These checks pin the honest contract instead.
+      - name: Edge server safety contract
+        run: |
+          python -m pip install flask
+          python tools/test_edge_server.py
+
       - name: Voice clip format (skips when clips are not generated)
         run: python tools/verify_wav.py || echo "::warning::LittleFS clips not generated; offline fallback is silent until tools/generate_clips.py runs"
 

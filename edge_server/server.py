@@ -10,8 +10,8 @@ Integrates:
 """
 from __future__ import annotations
 
-import io
 import base64
+import json
 import os
 import sys
 import time
@@ -43,9 +43,74 @@ except ImportError:
 
 app = Flask(__name__)
 
-# System state
-last_vision_description = "Path ahead appears clear."
+# System state.
+# SAFETY RULE: these globals must never claim a clear path by default. An empty
+# string means "no analysis has happened", which downstream code treats as
+# "no visual context" rather than as a safe-path assertion.
+last_vision_description = ""
 last_frame_timestamp = 0.0
+
+# Vision analysis failed / never ran. Spoken to the user instead of a lie.
+VISION_UNAVAILABLE = "Vision analysis is unavailable. I cannot confirm what is ahead."
+VISION_FAILED = "Vision analysis failed. I cannot confirm the path is clear. Move carefully."
+
+# Single place that writes the shared frame file. Writes are ATOMIC (tmp file +
+# os.replace) so /api/latest-frame can never serve a half-written JPEG while a
+# camera is still uploading - a torn frame would produce garbage detections.
+LATEST_FRAME = RUNTIME_DIR / "latest.jpg"
+
+
+def _store_frame(image_bytes: bytes) -> bool:
+    """Atomically persist a JPEG frame. Returns True on success."""
+    global last_frame_timestamp
+    if not image_bytes or len(image_bytes) < 100:
+        return False
+    tmp_path = LATEST_FRAME.with_suffix(".jpg.tmp")
+    try:
+        with open(tmp_path, "wb") as f:
+            f.write(image_bytes)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, LATEST_FRAME)
+        last_frame_timestamp = time.time()
+        return True
+    except Exception as e:
+        print(f"frame store failed: {e}")
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
+        return False
+
+
+def _frame_age_seconds() -> float:
+    """Seconds since the last stored frame; -1.0 when no frame exists."""
+    if last_frame_timestamp <= 0:
+        return -1.0
+    return round(time.time() - last_frame_timestamp, 1)
+
+
+def _safe_clip_path(filename: str):
+    """Resolve an audio clip name inside the allowed directories only.
+
+    The route uses <path:filename>, so a crafted name such as
+    '../../etc/passwd' would otherwise let anyone on the LAN read arbitrary
+    files from the Pi. Containment is enforced on the resolved path.
+    """
+    allowed_roots = [
+        (ROOT_DIR / "public" / "audio").resolve(),
+        (ROOT_DIR / "firmware" / "esp32_main" / "data").resolve(),
+    ]
+    for root in allowed_roots:
+        candidate = (root / filename).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            continue
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 @app.after_request
@@ -71,6 +136,8 @@ def health():
         "service": "BlindSight Open.Jarvis Local Edge Gateway",
         "voice_engine": "Open.Jarvis Audio Assistant",
         "tier1_edge_reflex": "ready" if yolo_model else "model_missing",
+        "frame_age_seconds": _frame_age_seconds(),
+        "vision_description_available": bool(last_vision_description),
         "tier2_voice_ai": "ready" if jarvis_assistant else "not_loaded",
         "wake_words": wake_words,
         "hardware_mic": mic_name,
@@ -104,9 +171,7 @@ def api_voice():
                 cam_header = cam_header.split(",", 1)[1]
             img_bytes = base64.b64decode(cam_header)
             if len(img_bytes) > 200:
-                with open(RUNTIME_DIR / "latest.jpg", "wb") as f:
-                    f.write(img_bytes)
-                last_frame_timestamp = time.time()
+                _store_frame(img_bytes)
         except Exception as e:
             print(f"Notice: companion camera frame decode: {e}")
 
@@ -121,6 +186,10 @@ def api_voice():
             play_local=False
         )
         audio_out = turn.get("audio_bytes", b"")
+        if not audio_out:
+            # The engine ran but produced no audio. Say so instead of returning
+            # an empty 200 that the client would play as silence.
+            return Response(b"", status=502, mimetype="text/plain")
         transcript = turn.get("transcript", "")
         reply = turn.get("reply", "")
         wake = turn.get("wake_detected", False)
@@ -131,7 +200,8 @@ def api_voice():
         resp.headers["X-Wake-Detected"] = "1" if wake else "0"
         return resp
 
-    return Response(b"", status=500, mimetype="text/plain")
+    # Honest failure: the voice engine never loaded, so nothing was understood.
+    return Response(b"", status=503, mimetype="text/plain")
 
 
 @app.route("/api/upload-frame", methods=["POST"])
@@ -153,11 +223,7 @@ def api_upload_frame():
     else:
         image_bytes = request.get_data()
 
-    if image_bytes and len(image_bytes) > 100:
-        latest_file = RUNTIME_DIR / "latest.jpg"
-        with open(latest_file, "wb") as f:
-            f.write(image_bytes)
-        last_frame_timestamp = time.time()
+    if _store_frame(image_bytes):
         return jsonify(ok=True, message="Frame stored successfully")
 
     return jsonify(ok=False, error="Invalid image data"), 400
@@ -177,20 +243,15 @@ def api_chat():
     if not prompt:
         prompt = "describe what is in front of me"
 
-    global last_frame_timestamp
     has_uploaded_image = False
-    latest_file = RUNTIME_DIR / "latest.jpg"
+    latest_file = LATEST_FRAME
 
     if image_b64:
         if "," in image_b64:
             image_b64 = image_b64.split(",", 1)[1]
         try:
             raw_img = base64.b64decode(image_b64)
-            if len(raw_img) > 100:
-                with open(latest_file, "wb") as f:
-                    f.write(raw_img)
-                last_frame_timestamp = time.time()
-                has_uploaded_image = True
+            has_uploaded_image = _store_frame(raw_img)
         except Exception as e:
             print(f"[api_chat] Image base64 decode notice: {e}")
 
@@ -222,7 +283,8 @@ def api_chat():
     else:
         frame_to_use = None
 
-    if jarvis_assistant is not None:
+    engine_missing = jarvis_assistant is None
+    if not engine_missing:
         reply = jarvis_assistant.route_command(
             prompt,
             image_path=frame_to_use,
@@ -231,13 +293,25 @@ def api_chat():
             lang=lang
         )
     else:
-        reply = "BlindSight local companion active. Obstacle sensors are monitoring your path."
+        # The old text claimed "obstacle sensors are monitoring your path".
+        # This Pi has no sensors attached, so that was a false reassurance.
+        reply = ("The local assistant engine is not loaded, so I cannot answer that. "
+                 "Your glasses distance sensors still warn you independently.")
+
+    # degraded is now a real signal: the brain is missing, or the user asked
+    # about the scene and we had no frame to look at.
+    degraded = engine_missing or (is_scene_query and frame_to_use is None)
+    if not reply or not str(reply).strip():
+        reply = "I could not produce an answer. Please try again."
+        degraded = True
 
     return jsonify({
         "reply": reply,
-        "ok": True,
+        "ok": not engine_missing,
         "image_attached": bool(frame_to_use),
-        "degraded": False,
+        "degraded": degraded,
+        "vision_available": bool(vision_ctx),
+        "frame_age_seconds": _frame_age_seconds(),
         "tts_url": f"/api/tts?text={quote(reply)}&lang={lang}"
     })
 
@@ -326,22 +400,36 @@ def analyse_frame():
     if not image_data or len(image_data) < 200:
         return jsonify(error="Empty image payload"), 400
 
-    latest_path = RUNTIME_DIR / "latest.jpg"
     try:
-        with open(latest_path, "wb") as f:
-            f.write(image_data)
-        last_frame_timestamp = time.time()
+        if not _store_frame(image_data):
+            return jsonify({
+                "success": False,
+                "error": "frame could not be stored",
+                "instruction": VISION_FAILED,
+                "detections": 0,
+                "audio_url": "/audio/careful.wav",
+                "degraded": True
+            })
 
-        # Run local YOLOv8n ONNX inference if model is available
-        instruction = "Path ahead appears clear."
-        detections = []
-        if vision_ai is not None:
-            model_path = vision_ai.get_model_path()
-            if model_path:
-                stats = {}
-                detections = vision_ai.run_inference(latest_path, model_path, stats)
-                instruction = vision_ai.generate_sentence(detections)
-                last_vision_description = instruction
+        model_path = vision_ai.get_model_path() if vision_ai is not None else None
+        if not model_path:
+            # No model on this Pi: we know NOTHING about the scene. The previous
+            # code answered "Path ahead appears clear." with success=True, which
+            # is exactly the optimistic failure a mobility aid must never make.
+            last_vision_description = ""
+            return jsonify({
+                "success": False,
+                "error": "vision model not installed",
+                "instruction": VISION_UNAVAILABLE,
+                "detections": 0,
+                "audio_url": "/audio/careful.wav",
+                "degraded": True
+            })
+
+        stats = {}
+        detections = vision_ai.run_inference(LATEST_FRAME, model_path, stats)
+        instruction = vision_ai.generate_sentence(detections)
+        last_vision_description = instruction
 
         audio_file = "/audio/clear.wav"
         ins_lower = instruction.lower()
@@ -358,16 +446,25 @@ def analyse_frame():
             "success": True,
             "instruction": instruction,
             "detections": len(detections),
-            "audio_url": audio_file
+            "audio_url": audio_file,
+            "degraded": False,
+            "model": os.path.basename(str(model_path))
         })
     except Exception as e:
+        # Inference CRASHED. success must be False and the clip must be the
+        # cautious one: an unknown scene is never announced as clear.
+        # (This branch used to reply success=True + "Path ahead appears clear."
+        #  and it was reached on EVERY json-bodied post because `json` was never
+        #  imported - a NameError masquerading as a safe path.)
         print(f"Vision inference error: {e}")
-        last_vision_description = "Path ahead appears clear."
+        last_vision_description = ""
         return jsonify({
-            "success": True,
-            "instruction": "Path ahead appears clear.",
+            "success": False,
+            "error": str(e),
+            "instruction": VISION_FAILED,
             "detections": 0,
-            "audio_url": "/audio/clear.wav"
+            "audio_url": "/audio/careful.wav",
+            "degraded": True
         })
 
 
@@ -375,23 +472,20 @@ def analyse_frame():
 @app.route("/latest_frame", methods=["GET"])
 def latest_frame():
     """Serves the latest camera frame captured by the smart glasses."""
-    latest_path = RUNTIME_DIR / "latest.jpg"
-    if latest_path.is_file():
-        resp = send_file(latest_path, mimetype="image/jpeg", max_age=0)
+    if LATEST_FRAME.is_file():
+        resp = send_file(LATEST_FRAME, mimetype="image/jpeg", max_age=0)
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         resp.headers["Access-Control-Allow-Origin"] = "*"
+        resp.headers["X-Frame-Age-Seconds"] = str(_frame_age_seconds())
         return resp
-    return jsonify(error="No frame captured yet"), 404
+    return jsonify(error="No frame captured yet", frame_age_seconds=-1.0), 404
 
 
 @app.route("/audio/<path:filename>", methods=["GET"])
 def get_audio_clip(filename):
     """Serves 16-bit PCM WAV audio clips for ESP32 I2S DAC playback."""
-    audio_dir = ROOT_DIR / "public" / "audio"
-    file_path = audio_dir / filename
-    if not file_path.is_file():
-        file_path = ROOT_DIR / "firmware" / "esp32_main" / "data" / filename
-    if file_path.is_file():
+    file_path = _safe_clip_path(filename)
+    if file_path is not None:
         resp = send_file(file_path, mimetype="audio/wav")
         resp.headers["Access-Control-Allow-Origin"] = "*"
         return resp
@@ -403,21 +497,24 @@ def get_audio_clip(filename):
 @app.route("/download/apk", methods=["GET"])
 def download_apk():
     """Serves the compiled Android APK with strict package MIME headers."""
-    apk_path = ROOT_DIR / "public" / "BlindSight-v1.0.0.apk"
-    if not apk_path.is_file():
-        apk_path = ROOT_DIR / "public" / "BlindSight-testing.apk"
-    if not apk_path.is_file():
-        apk_path = ROOT_DIR / "BlindSight-v1.0.0.apk"
-    if not apk_path.is_file():
-        apk_path = ROOT_DIR / "BlindSight-testing.apk"
-    if not apk_path.is_file():
+    # CI refreshes BlindSight-testing.apk on every main build, so that file is
+    # the NEWEST build. The old code preferred the frozen v1.0.0 file first,
+    # which meant "download the app" handed out a stale binary.
+    candidates = [
+        ROOT_DIR / "public" / "BlindSight-testing.apk",
+        ROOT_DIR / "public" / "BlindSight-v1.0.0.apk",
+        ROOT_DIR / "BlindSight-testing.apk",
+        ROOT_DIR / "BlindSight-v1.0.0.apk",
+    ]
+    apk_path = next((c for c in candidates if c.is_file()), None)
+    if apk_path is None:
         return jsonify(error="APK file not found on server"), 404
 
     return send_file(
         str(apk_path),
         mimetype="application/vnd.android.package-archive",
         as_attachment=True,
-        download_name="BlindSight-v1.0.0.apk"
+        download_name=apk_path.name
     )
 
 
