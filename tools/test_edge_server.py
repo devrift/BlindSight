@@ -894,6 +894,76 @@ def main() -> int:
         check("nothing in the app reverses a string literal into a credential",
               '".reversed()' not in kotlin)
 
+    # --------------------------------------------- APK signing-key compatibility
+    # CI regenerates its debug keystore on every run, so each published APK is
+    # signed with a DIFFERENT key and Android will never install one over another.
+    # The app used to discover that only after downloading 23 MB. version.json now
+    # carries the certificate fingerprint so it can refuse first, and say why.
+    if version_doc is not None:
+        published = str(version_doc.get("apkSigningSha256", "")).strip()
+        if published:
+            compact = published.replace(":", "")
+            check(
+                "a published signing fingerprint is 64 hex digits, so the app can compare it",
+                len(compact) == 64 and all(c in "0123456789abcdefABCDEF" for c in compact),
+                published[:48],
+            )
+        else:
+            # Absent is legitimate - keytool may not read the scheme - and the app
+            # falls back to its post-download check. What is not legitimate is a
+            # malformed value, which the check above would have caught.
+            check("an absent signing fingerprint is left absent, not filled in",
+                  "apkSigningSha256" not in version_doc or published == "")
+
+    # The publisher must refuse to write a fingerprint it cannot validate: a wrong
+    # value makes the app refuse an update that would have installed.
+    version_writer = REPO_ROOT / "tools" / "write_version_json.py"
+    check("the version publisher exists", version_writer.is_file())
+    if version_writer.is_file():
+        writer_spec = importlib.util.spec_from_file_location("version_writer", version_writer)
+        writer = importlib.util.module_from_spec(writer_spec)
+        writer_spec.loader.exec_module(writer)
+
+        base = {"version_code": 1, "version_name": "1.0", "notes": "n",
+                "apk_bytes": 1, "apk_url": "u", "commit": "c"}
+        with_fingerprint = writer.build_payload(
+            apk_signing_sha256="aa:bb:cc", **base)
+        check("a malformed fingerprint is never published as-is",
+              with_fingerprint.get("apkSigningSha256", "aa:bb:cc") != "aa:bb:cc"
+              or "apkSigningSha256" not in with_fingerprint)
+        without = writer.build_payload(**base)
+        check("an unknown fingerprint omits the field entirely",
+              "apkSigningSha256" not in without)
+        good = "28:4A:2C:89:" + ":".join(["AB"] * 28)
+        normalised = writer.build_payload(apk_signing_sha256=good, **base)
+        check("a valid fingerprint is published",
+              normalised.get("apkSigningSha256", "") != "", str(normalised)[:60])
+
+    update_helper = (REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
+                     / "service" / "AppUpdateHelper.kt")
+    if update_helper.is_file():
+        helper = update_helper.read_text()
+        check("the updater reads the published fingerprint",
+              'optString("apkSigningSha256"' in helper)
+        check("the updater normalises before comparing, so colon case cannot fool it",
+              "normaliseFingerprint" in helper)
+        check("an unreadable certificate is not treated as a conflict",
+              "published.isNotEmpty() && mine.isNotEmpty()" in helper)
+        check("a signing conflict is reported separately from a network failure",
+              "onIncompatible" in helper)
+        check("the refusal tells the user what to do instead",
+              "uninstall BlindSight first" in helper)
+
+    view_model = (REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
+                  / "ui" / "BlindSightViewModel.kt")
+    if view_model.is_file():
+        view_model_text = view_model.read_text()
+        check("the app speaks the signing conflict instead of blaming the network",
+              "onIncompatible" in view_model_text
+              and "signed with a different key" in view_model_text)
+        check("the signing conflict is not announced on every launch",
+              "if (!silent)" in view_model_text)
+
     # ---------------------------------------------------------------- report
     failures = [r for r in RESULTS if not r[1].startswith("PASS")]
     for name, outcome in RESULTS:

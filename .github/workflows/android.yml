@@ -111,6 +111,21 @@ jobs:
           fi
           cp app/build/outputs/apk/debug/app-debug.apk public/BlindSight-testing.apk
           NOTES="$(git log -1 --pretty=%s | cut -c1-180)"
+          # Publish the certificate fingerprint of the APK we are about to serve.
+          # The debug keystore above is regenerated on every run, so it is a
+          # DIFFERENT key each time and no build can ever update over another.
+          # The app compares this fingerprint with its own before downloading, so
+          # it can say so in one sentence instead of fetching 23 MB and then
+          # refusing. Tolerant on purpose: if keytool cannot read the scheme,
+          # SIGNING stays empty, the field is omitted, and the app falls back to
+          # the post-download check it already had. Never a guessed value.
+          SIGNING="$(keytool -printcert -jarfile public/BlindSight-testing.apk 2>/dev/null \
+            | awk -F': *' '/SHA256:/ {print $2; exit}' || true)"
+          if [ -n "$SIGNING" ]; then
+            echo "APK signing certificate SHA256: $SIGNING"
+          else
+            echo "::warning::Could not read the APK signing certificate; version.json will omit apkSigningSha256 and the app falls back to its post-download check."
+          fi
           python tools/write_version_json.py \
             --apk public/BlindSight-testing.apk \
             --version-code "${{ steps.ver.outputs.code }}" \
@@ -118,6 +133,7 @@ jobs:
             --notes "$NOTES" \
             --commit "$GITHUB_SHA" \
             --source-hash "$HASH" \
+            --signing-sha256 "$SIGNING" \
             --out public/version.json
           git add public/BlindSight-testing.apk public/version.json
           if git diff --cached --quiet; then

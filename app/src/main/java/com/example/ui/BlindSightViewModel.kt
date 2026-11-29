@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.CalendarContract
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.AppState
@@ -341,6 +342,23 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                 if (!silent) {
                     _updateState.value = UpdateDownloadState.Error(err)
                     speak("Could not reach update server.")
+                }
+            },
+            // Not an onError: the server answered fine, it just has a build this
+            // installed app can never install. Reporting a network fault here
+            // would send someone looking for the wrong problem. Spoken only on an
+            // explicit check - at startup this would be a lecture on every single
+            // launch about something the user cannot fix.
+            onIncompatible = { message ->
+                Log.i("BlindSightViewModel", "Update not installable: $message")
+                _updateState.value = UpdateDownloadState.Error(message)
+                if (!silent) {
+                    speak(
+                        "A newer BlindSight exists, but it is signed with a different key, " +
+                            "so Android will not install it over your current app. To move to " +
+                            "it you would need to uninstall BlindSight first, and that deletes " +
+                            "your saved memories and settings."
+                    )
                 }
             }
         )
