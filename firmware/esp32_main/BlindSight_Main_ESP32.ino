@@ -201,20 +201,66 @@ uint16_t sum16(const uint8_t *d, size_t n) {
 
 bool isCamera(const uint8_t *mac) { return mac && memcmp(mac, CAMERA_MAC, 6) == 0; }
 
+// Both sketches fall back to AA:BB:CC:DD:EE:FF when secrets.h does not name the
+// other board. That placeholder is accepted without complaint, so the two boards
+// can sit side by side looking healthy while every frame goes to an address that
+// does not exist and the vision tier simply never works.
+bool isPlaceholderMac(const uint8_t *m) {
+  if (!m) return true;
+  static const uint8_t placeholder[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+  if (memcmp(m, placeholder, 6) == 0) return true;
+  bool allZero = true, allFF = true;
+  for (int i = 0; i < 6; i++) {
+    if (m[i] != 0x00) allZero = false;
+    if (m[i] != 0xFF) allFF = false;
+  }
+  return allZero || allFF;
+}
+
+// handlePacket used to reject a packet for seven different reasons and return in
+// silence every time. The common real case is a camera board whose MAC does not
+// match CAMERA_MAC in secrets.h: nothing is ever displayed, nothing is spoken,
+// and the only symptom is that vision never arrives. Rate-limited so a lossy
+// radio cannot flood the log, and the unknown-MAC case prints the address that
+// secrets.h actually needs.
+uint32_t lastDropLogAt = 0;
+uint32_t droppedPackets = 0;
+uint8_t lastSenderMac[6] = {0};
+bool haveLastSenderMac = false;
+
+void noteDroppedPacket(const char *reason, const uint8_t *srcMac, bool showMac = false) {
+  droppedPackets++;
+  bool newSender = !haveLastSenderMac || (srcMac && memcmp(srcMac, lastSenderMac, 6) != 0);
+  uint32_t now = millis();
+  if (!newSender && now - lastDropLogAt < 5000UL) return;
+  lastDropLogAt = now;
+  if (srcMac) { memcpy(lastSenderMac, srcMac, 6); haveLastSenderMac = true; }
+  Serial.printf("IGNORED: %s (%lu packets ignored so far)\n", reason, (unsigned long)droppedPackets);
+  if (showMac && srcMac) {
+    Serial.printf("         sender is %02X:%02X:%02X:%02X:%02X:%02X - if that is your camera,\n",
+                  srcMac[0], srcMac[1], srcMac[2], srcMac[3], srcMac[4], srcMac[5]);
+    Serial.println("         put it in BLINDSIGHT_CAMERA_MAC in include/secrets.h");
+  }
+}
+
 void handlePacket(const uint8_t *srcMac, const uint8_t *data, int len) {
-  if (!acceptingFrame || !isCamera(srcMac)) return;
-  if (len != (int)sizeof(ImagePacket)) return;
+  if (!acceptingFrame) return;  // busy uploading a frame: a normal state, not a fault
+  if (!isCamera(srcMac)) { noteDroppedPacket("frame from an unknown camera MAC", srcMac, true); return; }
+  if (len != (int)sizeof(ImagePacket)) { noteDroppedPacket("packet is not the expected size", srcMac); return; }
   const ImagePacket *p = (const ImagePacket *)data;
-  if (p->magic != MAGIC || p->count == 0 || p->count > 300 ||
-      p->index >= p->count || p->bytes > CHUNK ||
-      p->checksum != sum16(p->data, p->bytes)) return;
+  if (p->magic != MAGIC) { noteDroppedPacket("packet magic does not match", srcMac); return; }
+  if (p->count == 0 || p->count > 300 || p->index >= p->count || p->bytes > CHUNK) {
+    noteDroppedPacket("packet header is out of range", srcMac); return;
+  }
+  if (p->checksum != sum16(p->data, p->bytes)) { noteDroppedPacket("packet checksum mismatch", srcMac); return; }
 
   if (p->imageId != activeId) {
     activeId = p->imageId; expectedCount = p->count;
     receivedCount = 0; imageLen = 0; memset(received, 0, sizeof(received));
   }
   size_t off = p->index * CHUNK;
-  if (off + p->bytes > MAX_JPEG || p->count != expectedCount) return;
+  if (off + p->bytes > MAX_JPEG) { noteDroppedPacket("frame would overflow the image buffer", srcMac); return; }
+  if (p->count != expectedCount) { noteDroppedPacket("packet count changed mid-frame", srcMac); return; }
   if (!received[p->index]) {
     memcpy(imageBuf + off, p->data, p->bytes);
     received[p->index] = true; receivedCount++;
@@ -440,6 +486,13 @@ void setup() {
   Serial.printf("  MAIN MAC: %s\n", WiFi.macAddress().c_str());
   Serial.println("  ^^ COPY THIS INTO THE CAMERA SKETCH");
   Serial.println("=====================================");
+  if (isPlaceholderMac(CAMERA_MAC)) {
+    Serial.println("WARNING: no camera MAC is configured.");
+    Serial.println("         secrets.h still holds the AA:BB:CC:DD:EE:FF placeholder, so frames");
+    Serial.println("         from a real camera are ignored and the vision tier stays dead.");
+    Serial.println("         Flash the camera sketch, copy the CAM MAC it prints, and set it as");
+    Serial.println("         BLINDSIGHT_CAMERA_MAC in include/secrets.h.");
+  }
 
   loadServerConfig();
   wm.addParameter(&serverIpParam);
