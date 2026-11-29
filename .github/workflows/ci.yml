@@ -33,6 +33,12 @@ jobs:
           python -m pip install --upgrade pip ruff
           ruff check tools/
 
+      # Kotlin only compiles in the `apk` job, which needs about three minutes of
+      # Gradle. An unterminated string literal (a TalkBack message that lost its
+      # closing quote) is a one-second check, so it fails here instead of there.
+      - name: Kotlin string literals
+        run: python tools/check_kotlin_strings.py app
+
       # The Pi gateway tells a blind user whether the path ahead is clear, so a
       # swallowed exception there is a safety bug. This used to be untested:
       # `json` was never imported, every JSON /analyse post raised NameError,

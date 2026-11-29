@@ -22,6 +22,17 @@ versionCode, so the update path is real:
 The apkUrl is deliberately the version-neutral /BlindSight.apk, which Vercel
 rewrites to whatever build CI published last. Nothing in the repo has to be
 renamed per release, and no link can ever point at an old build again.
+
+The sourceHash rule - read this before writing the file by hand
+---------------------------------------------------------------
+CI skips publishing when the sha256 of app/** already equals the `sourceHash`
+stored here; that keeps a 23 MB APK out of git history on documentation-only
+changes. The hash must therefore only ever be written by CI, immediately after it
+has copied a real build into public/BlindSight-testing.apk. A hand-written file
+carrying the hash of the current tree tells the next main build "this is already
+published" when it is not, and the site keeps serving the previous APK while
+version.json advertises the new one. When writing this file by hand, pass
+--source-hash "" (the default) and let the next main build fill it in.
 """
 
 from __future__ import annotations

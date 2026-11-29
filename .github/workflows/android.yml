@@ -84,6 +84,13 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: |
           set -e
+          # Skip the publish when the app sources are unchanged, so docs-only
+          # commits do not add another 23 MB APK to git history. This only works
+          # because public/version.json carries the hash of the tree that was
+          # actually published - a hand-written version.json must leave
+          # sourceHash empty (see tools/write_version_json.py), otherwise the
+          # first main build after a merge skips and the site keeps serving the
+          # previous APK.
           HASH="$(find app -type f \( -name '*.kt' -o -name '*.xml' -o -name '*.kts' -o -name '*.pro' \) -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
           OLD="$(python -c "import json;print(json.load(open('public/version.json')).get('sourceHash',''))" 2>/dev/null || echo '')"
           if [ "$HASH" = "$OLD" ]; then

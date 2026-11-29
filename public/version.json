@@ -3,8 +3,8 @@
   "versionName": "1.5.0",
   "apkUrl": "https://blindsightai.vercel.app/BlindSight.apk",
   "apkBytes": 22987285,
-  "releaseNotes": "Update pipeline fixed: CI now publishes a monotonic versionCode so the app can detect updates",
-  "builtAt": "2026-11-29T07:23:20Z",
-  "commit": "cddc64108b0119951fae2824cdbfc4da1ecba785",
-  "sourceHash": "b6d7998d01c2b06c9aa3306cf29c10bc3df0b233569629865600dfd7e3e055ad"
+  "releaseNotes": "BLE link rewritten, honest sensor wording, auto-update pipeline. CI republishes this file with the freshly built APK on merge to main.",
+  "builtAt": "2026-11-29T07:44:31Z",
+  "commit": "6270c62adb94ceed49ef3c1df8584824aec043ff",
+  "sourceHash": ""
 }

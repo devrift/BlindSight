@@ -1236,7 +1236,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             val status = if (lang == SupportedLanguage.HINDI) {
                 val glasses = if (isGlasses) "स्मार्ट चश्मा कनेक्टेड है।" else "स्मार्ट चश्मा कनेक्ट नहीं है।"
                 val camera = if (isGlasses) "स्मार्ट चश्मे का कैमरा सक्रिय है।" else if (isFallback) "विज़न के लिए मोबाइल का बैक कैमरा उपयोग में है।" else "मोबाइल कैमरा फॉलबैक बंद है।"
-                "हार्डवेयर स्थिति: $glasses $camera दूरी सेंसर ${if (isGlasses) "सक्रिय हैं।" else "कनेक्ट नहीं हैं, कुछ भी नहीं मापा गया।"} माइक्रोफोन केवल अनुरोध के दौरान सुनता है।
+                "हार्डवेयर स्थिति: $glasses $camera दूरी सेंसर ${if (isGlasses) "सक्रिय हैं।" else "कनेक्ट नहीं हैं, कुछ भी नहीं मापा गया।"} माइक्रोफोन केवल अनुरोध के दौरान सुनता है।"
             } else {
                 val glasses = if (isGlasses) "Smart glasses are connected." else "Smart glasses are disconnected."
                 val camera = if (isGlasses) "Using smart glasses camera." else if (isFallback) "Mobile back camera is in use with spoken privacy notice." else "Mobile camera fallback is disabled."
