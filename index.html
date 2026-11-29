@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>BlindSight — Voice-First Navigation Companion</title>
-  <meta name="description" content="Technical showcase and documentation for BlindSight: an accessible, voice-first navigation companion for blind and low-vision users featuring ESP32 ultrasonic reflex, edge intelligence, and native Android companion.">
+  <meta name="description" content="Technical showcase and documentation for BlindSight: an accessible, voice-first navigation companion for blind and low-vision users featuring an ESP32 distance-sensor reflex, edge intelligence, and a native Android companion.">
   <link rel="icon" type="image/svg+xml" href="/assets/img/icon.svg">
   <link rel="alternate icon" type="image/png" href="/assets/img/favicon.png">
   <link rel="stylesheet" href="/assets/css/style.css">
@@ -79,7 +79,7 @@
           </h1>
 
           <p class="lead">
-            BlindSight combines zero-latency ultrasonic reflex audio on an ESP32 (&lt;25 cm stop protection), active ENC noise cancellation, real-time multimodal vision (&lt;100ms), and an accessible native Android companion. Engineered strictly on one rule: <strong>a mobility aid must fail loudly, never optimistically.</strong>
+            BlindSight combines a network-free distance-sensor reflex on an ESP32 (&lt;25 cm stop protection), active ENC noise cancellation, multimodal vision on a Raspberry Pi (about 1.5 seconds per frame with YOLOv8-nano), and an accessible native Android companion. Engineered strictly on one rule: <strong>a mobility aid must fail loudly, never optimistically.</strong>
           </p>
 
           <div class="hero-actions">
@@ -155,7 +155,7 @@
                 <strong style="font-size:0.92rem;">Android APK &amp; Web PWA</strong>
               </div>
               <p style="font-size:0.86rem; color:var(--text-muted); margin:0;">
-                Hands-free wake word ("hey BlindSight"), scene Q&amp;A, personal memory bank, and accessible high-contrast navigation radar.
+                Hands-free wake word ("hey BlindSight"), scene Q&amp;A, personal memory bank, and accessible high-contrast sensor display.
               </p>
             </div>
           </div>
@@ -197,7 +197,7 @@
           <div class="glass-card" style="margin-top:20px;">
             <h4 style="color:var(--text-bright); margin-bottom:10px;">Three Golden Engineering Constraints:</h4>
             <ul>
-              <li><strong>Zero-cloud collision reflex:</strong> If cloud servers go down or cellular signal drops, the ultrasonic stop and steer reflex functions with 100% autonomy on raw hardware.</li>
+              <li><strong>Zero-cloud collision reflex:</strong> If cloud servers go down or cellular signal drops, the stop and steer reflex keeps working on the hardware alone &mdash; no cloud, no network, no phone.</li>
               <li><strong>No silent failures:</strong> If an audio buffer underflows or a sensor drops, the watchdog trips and announces the failure state.</li>
               <li><strong>Accessible by design:</strong> WCAG AAA compliant palette (#05070c background, #f59e0b high-visibility amber), touch targets &ge;56px (primary mic button 112px), single assertive screen-reader live region.</li>
             </ul>
@@ -253,7 +253,7 @@ python edge_server/server.py</pre>
                 </div>
                 <h3 style="margin: 0 0 8px 0; color: var(--text-bright); font-size: 1.5rem;">Download BlindSight APK</h3>
                 <p style="margin: 0 0 16px 0; color: var(--text-dim); font-size: 0.95rem; line-height: 1.5;">
-                  Get the official native Android build with autonomous voice companion, ultrasonic reflex radar alerts, and multimodal camera vision.
+                  Get the official native Android build with autonomous voice companion, distance-sensor reflex alerts, and multimodal camera vision.
                 </p>
                 <div style="display:flex; flex-wrap:wrap; gap: 12px; align-items:center;">
                   <a class="btn btn-primary" href="/BlindSight.apk" download="BlindSight-v1.0.0.apk" style="background: linear-gradient(135deg, #1E6FFF 0%, #00D2FF 100%); color: #ffffff; font-weight: 800; padding: 14px 28px; font-size: 1.05rem; display: inline-flex; align-items: center; gap: 10px; border-radius: 12px; text-decoration: none; box-shadow: 0 6px 20px rgba(30,111,255,0.35);">
@@ -298,7 +298,7 @@ python edge_server/server.py</pre>
               <span class="tag tag-tier0" style="margin-bottom:8px; display:inline-block;">Tier 0 &bull; Critical Reflex</span>
               <h3 style="color:var(--text-bright); margin-top:0;">ESP32 Hardware</h3>
               <p style="font-size:0.9rem; color:var(--text-muted);">
-                3x HC-SR04 ultrasonic array continuously scanning Left, Center, and Right. Direct hardware audio reflexes via PCM5102 I2S DAC.
+                3x distance sensors scanning Left, Center and Right: VL53L0X laser time-of-flight on the glasses build, HC-SR04 ultrasonic on the earlier cane-era board. Direct hardware audio reflexes via PCM5102 I2S DAC.
               </p>
             </div>
 
@@ -316,7 +316,7 @@ python edge_server/server.py</pre>
               <span class="tag tag-tier2" style="margin-bottom:8px; display:inline-block;">Tier 2 &bull; Companion Shell</span>
               <h3 style="color:var(--text-bright); margin-top:0;">Android App (<span class="bs-ver">latest</span>)</h3>
               <p style="font-size:0.9rem; color:var(--text-muted);">
-                Autonomous voice companion with multi-mic ENC noise cancellation, real-time multimodal vision, and offline ultrasonic reflex protection.
+                Autonomous voice companion with multi-mic ENC noise cancellation, real-time multimodal vision, and offline distance-sensor reflex protection.
               </p>
             </div>
           </div>
@@ -461,9 +461,9 @@ python edge_server/server.py</pre>
 
           <div class="callout safety">
             <ul>
-              <li><strong>Cane Replacement Mission:</strong> BlindSight is engineered as an advanced electronic replacement for traditional white canes, utilizing high-precision ultrasonic reflex audio (&lt;25 cm stop protection) paired with live multimodal vision that perceives head-height hazards, stairs, doors, and path clearance.</li>
+              <li><strong>Glasses-first mobility:</strong> BlindSight is worn like ordinary glasses and needs nothing in the hand: a laser distance-sensor reflex (&lt;25 cm stop protection) paired with camera vision that perceives head-height hazards, stairs, doors and path clearance. It is an electronic alternative to a white cane, not an accessory to one.</li>
               <li><strong>Ultrasonic Material Factors:</strong> Extremely soft acoustic-absorbing fabrics (e.g. heavy wool coats) can soften 40 kHz echoes.</li>
-              <li><strong>Autonomous Reflex:</strong> Hardware ultrasonic alerts on the ESP32 operate 100% offline and will alert you even if phone battery or Wi-Fi runs out.</li>
+              <li><strong>Autonomous Reflex:</strong> The alerts are generated on the ESP32 itself with no network at all, so they still warn you if the phone battery or the Wi-Fi dies.</li>
             </ul>
           </div>
         </section>
