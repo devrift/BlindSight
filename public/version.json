@@ -1,11 +1,11 @@
 {
-  "versionCode": 100,
-  "versionName": "1.5.0",
+  "versionCode": 272,
+  "versionName": "1.5.172",
   "apkUrl": "https://blindsightai.vercel.app/BlindSight.apk",
-  "apkBytes": 22987285,
-  "apkSha256": "284a2c8996d9ed4d217b6e92ffdbef8e6405a0dcbfb0eaded41066641ebdea52",
-  "releaseNotes": "BLE link rewritten, honest sensor wording, steering direction fixed, auto-update pipeline. CI republishes this file with the freshly built APK on merge to main.",
-  "builtAt": "2026-11-29T07:50:13Z",
-  "commit": "8a1e6da287291c1a5ad030ed5aec361fce4f871d",
-  "sourceHash": ""
+  "apkBytes": 22954473,
+  "apkSha256": "bfbb5147556b01657cd278ffe65a67d5ea380f02ce1fca545b04c39f22bc8ad7",
+  "releaseNotes": "Merge pull request #11 from devrift/arena/92a7a1fd-blindsight",
+  "builtAt": "2026-11-29T10:04:22Z",
+  "commit": "cd7279156754dbfad65448f2675f2f34e85c860a",
+  "sourceHash": "d325dfbbcba9873e71072404ac0a690f68a3258f0b70de9fb5339d5ccbf0ad2c"
 }
