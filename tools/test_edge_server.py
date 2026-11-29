@@ -39,6 +39,7 @@ import inspect
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -562,6 +563,14 @@ def main() -> int:
     # carried the same forbidden phrases plus an invented battery reading, and
     # nothing looked at it. Every file that can answer a user is listed here, so
     # a fourth brain cannot appear unscanned.
+    #
+    # "Can answer" is about capability, not about what the deployed web app does
+    # today. A cross-file reachability pass finds neither assistantBrain.ts nor
+    # companionState.ts reachable from App.tsx: the only caller of
+    # AssistantBrain.answer is VisionAiService.askCompanion, which nothing calls.
+    # So for those two this scan is preventive - it stops a fabricated assurance
+    # being written into a file that is one wiring change away from being spoken
+    # - and it is not evidence that either brain currently runs. See Appendix E.
     brains = {
         "Pi gateway brain": EDGE_DIR / "jarvis_voice.py",
         "web brain": REPO_ROOT / "src" / "services" / "assistantBrain.ts",
@@ -893,6 +902,164 @@ def main() -> int:
               not re.search(r"\bprivate fun default[A-Za-z]*Key\(", kotlin))
         check("nothing in the app reverses a string literal into a credential",
               '".reversed()' not in kotlin)
+
+    # --------------------------------------------- APK signing-key compatibility
+    # CI regenerates its debug keystore on every run, so each published APK is
+    # signed with a DIFFERENT key and Android will never install one over another.
+    # The app used to discover that only after downloading 23 MB. version.json now
+    # carries the certificate fingerprint so it can refuse first, and say why.
+    if version_doc is not None:
+        published = str(version_doc.get("apkSigningSha256", "")).strip()
+        if published:
+            compact = published.replace(":", "")
+            check(
+                "a published signing fingerprint is 64 hex digits, so the app can compare it",
+                len(compact) == 64 and all(c in "0123456789abcdefABCDEF" for c in compact),
+                published[:48],
+            )
+        else:
+            # Absent is legitimate - keytool may not read the scheme - and the app
+            # falls back to its post-download check. What is not legitimate is a
+            # malformed value, which the check above would have caught.
+            check("an absent signing fingerprint is left absent, not filled in",
+                  "apkSigningSha256" not in version_doc or published == "")
+
+    # The publisher must refuse to write a fingerprint it cannot validate: a wrong
+    # value makes the app refuse an update that would have installed.
+    version_writer = REPO_ROOT / "tools" / "write_version_json.py"
+    check("the version publisher exists", version_writer.is_file())
+    if version_writer.is_file():
+        writer_spec = importlib.util.spec_from_file_location("version_writer", version_writer)
+        writer = importlib.util.module_from_spec(writer_spec)
+        writer_spec.loader.exec_module(writer)
+
+        base = {"version_code": 1, "version_name": "1.0", "notes": "n",
+                "apk_bytes": 1, "apk_url": "u", "commit": "c"}
+        with_fingerprint = writer.build_payload(
+            apk_signing_sha256="aa:bb:cc", **base)
+        check("a malformed fingerprint is never published as-is",
+              with_fingerprint.get("apkSigningSha256", "aa:bb:cc") != "aa:bb:cc"
+              or "apkSigningSha256" not in with_fingerprint)
+        without = writer.build_payload(**base)
+        check("an unknown fingerprint omits the field entirely",
+              "apkSigningSha256" not in without)
+        good = "28:4A:2C:89:" + ":".join(["AB"] * 28)
+        normalised = writer.build_payload(apk_signing_sha256=good, **base)
+        check("a valid fingerprint is published",
+              normalised.get("apkSigningSha256", "") != "", str(normalised)[:60])
+
+        # Now run the workflow's OWN extraction pipeline against synthetic keytool
+        # output, with keytool stubbed. That step only executes on main, so a
+        # parsing bug in it is invisible until an APK ships without the field -
+        # and it had exactly one: awk -F': *' splits on every colon, including the
+        # ones inside the fingerprint, so $2 was "00". The validator rejected it,
+        # the field was omitted, and that looked like the intended tolerance for an
+        # unreadable certificate, so nothing complained. Testing the shipped text
+        # rather than a copy of it is the only way to catch that before publish.
+        workflow = REPO_ROOT / ".github" / "workflows" / "android.yml"
+        assert workflow.is_file(), "android.yml is missing"
+        pipeline_match = re.search(r'SIGNING="\$\((.*?)\)"', workflow.read_text(), re.DOTALL)
+        check("the workflow still extracts the APK signing fingerprint",
+              pipeline_match is not None)
+        if pipeline_match is not None:
+            pairs = [f"{i:02X}" for i in range(32)]
+            # The SHA1 line and the SHA256withRSA line are both decoys: an
+            # extraction that is not anchored to the fingerprint line grabs one.
+            fixture = ("Certificate fingerprints:\n"
+                       f"\t SHA1: {':'.join(pairs[:20])}\n"
+                       f"\t SHA256: {':'.join(pairs)}\n"
+                       "Signature algorithm name: SHA256withRSA\n")
+            with tempfile.TemporaryDirectory() as stub_dir:
+                stub = Path(stub_dir) / "keytool"
+                stub.write_text('#!/bin/sh\nprintf "%s" "$FIXTURE"\n')
+                stub.chmod(0o755)
+                env = dict(os.environ)
+                env["PATH"] = f"{stub_dir}{os.pathsep}{env.get('PATH', '')}"
+                env["FIXTURE"] = fixture
+                # check=False on purpose: whatever the pipeline printed is the
+                # evidence, and raising here would hide a malformed extraction
+                # behind a Python traceback instead of reporting it as a failure.
+                extracted = subprocess.run(
+                    ["bash", "-c", pipeline_match.group(1)],
+                    capture_output=True, text=True, env=env, timeout=30,
+                    check=False,
+                ).stdout.strip()
+            check("the shipped keytool pipeline yields a usable fingerprint",
+                  writer.normalise_fingerprint(extracted) == ":".join(pairs),
+                  f"extracted {extracted!r}")
+
+    update_helper = (REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
+                     / "service" / "AppUpdateHelper.kt")
+    if update_helper.is_file():
+        helper = update_helper.read_text()
+        check("the updater reads the published fingerprint",
+              'optString("apkSigningSha256"' in helper)
+        check("the updater normalises before comparing, so colon case cannot fool it",
+              "normaliseFingerprint" in helper)
+        check("an unreadable certificate is not treated as a conflict",
+              "published.isNotEmpty() && mine.isNotEmpty()" in helper)
+        check("a signing conflict is reported separately from a network failure",
+              "onIncompatible" in helper)
+        check("the refusal tells the user what to do instead",
+              "uninstall BlindSight first" in helper)
+
+    view_model = (REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
+                  / "ui" / "BlindSightViewModel.kt")
+    if view_model.is_file():
+        view_model_text = view_model.read_text()
+        check("the app speaks the signing conflict instead of blaming the network",
+              "onIncompatible" in view_model_text
+              and "signed with a different key" in view_model_text)
+        check("the signing conflict is not announced on every launch",
+              "if (!silent)" in view_model_text)
+
+    # ------------------------------------------------- web app: honest failures
+    # The deployed web app has no AI key, and cannot get one: nothing in src calls
+    # the key setters, there is no key field in the UI, and Vercel has no
+    # VITE_GROQ_API_KEY (which would be inlined into the public bundle - the exact
+    # exposure removed from the Android app). So describeScene and queryGroqDirect
+    # return null on every request. handleQuery used to answer "Sorry, I'm not
+    # clear. Can you speak again?", blaming the user for an unavailable service -
+    # the same shape as blaming the network for a signature mismatch.
+    app_tsx = REPO_ROOT / "src" / "App.tsx"
+    vision_ai = REPO_ROOT / "src" / "services" / "visionAi.ts"
+    audio_service = REPO_ROOT / "src" / "services" / "audioService.ts"
+    for label, path in (("App.tsx", app_tsx), ("visionAi.ts", vision_ai),
+                        ("audioService.ts", audio_service)):
+        assert path.is_file(), f"{label} is missing - web honesty checks cannot run"
+    app_text = app_tsx.read_text()
+    vision_text = vision_ai.read_text()
+    audio_text = audio_service.read_text()
+
+    check("an unavailable AI service is never reported as unclear speech",
+          "not clear. Can you speak again" not in app_text)
+    check("the app distinguishes a missing key from a failed request",
+          "keyAvailability" in vision_text and "keyAvailability()" in app_text)
+    check("a missing key is reported as nothing having been sent",
+          "no AI key set" in app_text and "Nothing was sent anywhere" in app_text)
+    check("a thrown request reports the request failing, not the user mumbling",
+          "could not be sent" in app_text)
+    check("the failure reply is spoken in the user's language, not forced English",
+          re.search(r"fallbackMsg,\s*\n\s*detectedLang,", app_text) is not None)
+
+    # Dead-code regression guards. 16 of audioService's 27 static methods were
+    # unreachable from any caller; the first removal pass also deleted the class
+    # closing brace and the module-level initVoices() call along with the last
+    # dead method, which only tsc caught. Pin both facts so neither returns.
+    removed_audio = ["triggerHardwareMic", "speakGatewayText", "recordVoiceAdaptive",
+                     "recordWav", "encodeWAV", "sendVoiceToJarvis",
+                     "sendVoiceToGateway", "openMicAnalytics", "stopMicAnalytics",
+                     "speechRecently", "isSpeechRecognitionSupported",
+                     "getAvailableVoices", "speakWithSvara", "setSvaraUrl",
+                     "getSvaraUrl", "setSvaraEnabled", "isSvaraEnabled"]
+    leftovers = [n for n in removed_audio
+                 if re.search(rf"\b{n}\b", audio_text + app_text + vision_text)]
+    check("the unreachable web audio methods stay removed", not leftovers,
+          f"still referenced: {leftovers}")
+    check("voice initialisation still runs at module load",
+          re.search(r"^AudioService\.initVoices\(\);", audio_text, re.MULTILINE) is not None)
+    check("the web app never POSTs speech to a localhost-only TTS server",
+          "localhost:8000" not in audio_text)
 
     # ---------------------------------------------------------------- report
     failures = [r for r in RESULTS if not r[1].startswith("PASS")]

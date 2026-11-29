@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,6 +59,20 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
+def normalise_fingerprint(raw: str) -> str:
+    """Return a SHA-256 certificate fingerprint as 64 uppercase hex, colon-separated.
+
+    Anything else becomes an empty string, which callers publish as "unknown" -
+    never as a value the app would compare against its own certificate. A wrong
+    fingerprint is worse than a missing one: it makes the updater refuse a build
+    that would have installed.
+    """
+    compact = re.sub(r"[^0-9a-fA-F]", "", raw or "")
+    if len(compact) != 64:
+        return ""
+    return ":".join(compact[i:i + 2].upper() for i in range(0, 64, 2))
+
+
 def build_payload(
     version_code: int,
     version_name: str,
@@ -67,6 +82,7 @@ def build_payload(
     commit: str,
     source_hash: str = "",
     apk_sha256: str = "",
+    apk_signing_sha256: str = "",
 ) -> dict:
     """Assemble the version document. Kept pure so it can be tested directly."""
     return {
@@ -79,6 +95,15 @@ def build_payload(
         # truncated download or a cache serving an older build is rejected
         # instead of handed to the package installer.
         "apkSha256": apk_sha256,
+        # SHA-256 fingerprint of the certificate this APK is signed with, in
+        # keytool's colon-separated form. The Android updater compares it with
+        # its own certificate BEFORE downloading, so a build signed with a
+        # different key is refused in a sentence instead of after a 23 MB
+        # transfer. Absent when the fingerprint could not be read, which leaves
+        # the older post-download check in charge - never a wrong value.
+        # Validated here as well as on the command line, so no caller can publish
+        # a fingerprint the app would mis-read.
+        **({"apkSigningSha256": fp} if (fp := normalise_fingerprint(apk_signing_sha256)) else {}),
         "releaseNotes": notes,
         "builtAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "commit": commit,
@@ -99,6 +124,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--apk-url", default=DEFAULT_APK_URL)
     parser.add_argument("--commit", default="")
     parser.add_argument("--source-hash", default="")
+    parser.add_argument(
+        "--signing-sha256",
+        default="",
+        help="certificate fingerprint from keytool -printcert -jarfile; empty omits it",
+    )
     args = parser.parse_args(argv)
 
     apk = Path(args.apk)
@@ -117,6 +147,18 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: versionCode must be positive", file=sys.stderr)
         return 1
 
+    # A malformed fingerprint is worse than none: the app compares it against its
+    # own certificate and would refuse a perfectly installable update. Anything
+    # that is not 64 hex digits (colons optional, as keytool prints them) is
+    # rejected here rather than published.
+    signing = normalise_fingerprint(args.signing_sha256)
+    if args.signing_sha256.strip() and not signing:
+        print(
+            f"ERROR: --signing-sha256 is not a SHA-256 fingerprint: {args.signing_sha256[:40]!r}",
+            file=sys.stderr,
+        )
+        return 1
+
     payload = build_payload(
         version_code=args.version_code,
         version_name=args.version_name,
@@ -126,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         apk_sha256=sha256_of(apk),
         commit=args.commit,
         source_hash=args.source_hash,
+        apk_signing_sha256=signing,
     )
 
     out = Path(args.out)

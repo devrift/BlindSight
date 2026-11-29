@@ -29,7 +29,13 @@ data class UpdateInfo(
     // optional so an older version.json still works, but when they are present
     // the download is verified before the installer is ever launched.
     val apkBytes: Long = 0L,
-    val apkSha256: String = ""
+    val apkSha256: String = "",
+    // SHA-256 fingerprint of the certificate the published APK is signed with.
+    // Empty when CI could not read it, which leaves the post-download check in
+    // charge. CI regenerates its debug keystore on every run, so in practice this
+    // never matches an already-installed build - and knowing that BEFORE a
+    // 23 MB download is the whole point of the field.
+    val apkSigningSha256: String = ""
 )
 
 sealed class UpdateDownloadState {
@@ -53,7 +59,12 @@ class AppUpdateHelper(private val context: Context) {
 
     fun checkForUpdate(
         onResult: (UpdateInfo?) -> Unit,
-        onError: ((String) -> Unit)? = null
+        onError: ((String) -> Unit)? = null,
+        // A newer build exists but this installed app could never install it.
+        // Kept separate from onError because onError is reported to the user as
+        // "could not reach the update server", which would be a lie: the server
+        // was reached and answered, and the answer was "wrong key".
+        onIncompatible: ((String) -> Unit)? = null
     ) {
         thread(name = "BlindSightUpdateCheck") {
             try {
@@ -84,15 +95,41 @@ class AppUpdateHelper(private val context: Context) {
                     val releaseNotes = json.optString("releaseNotes", "Bug fixes and performance improvements.")
                     val apkBytes = json.optLong("apkBytes", 0L)
                     val apkSha256 = json.optString("apkSha256", "").trim()
+                    val remoteSigning = json.optString("apkSigningSha256", "").trim()
 
                     if (remoteVersionCode > currentVersionCode) {
+                        // Refuse before downloading. Both fingerprints must be
+                        // readable: an unreadable certificate is not a conflict,
+                        // and guessing would strand someone who could have updated.
+                        val published = normaliseFingerprint(remoteSigning)
+                        val mine = normaliseFingerprint(ownSigningCertificate())
+                        if (published.isNotEmpty() && mine.isNotEmpty() && published != mine) {
+                            Log.w(
+                                tag,
+                                "Newer build $remoteVersionName is signed with a different " +
+                                    "certificate; not offering a download that cannot install"
+                            )
+                            mainHandler.post {
+                                onIncompatible?.invoke(
+                                    "Version $remoteVersionName is available, but it is signed " +
+                                        "with a different key than your installed BlindSight, so " +
+                                        "Android would refuse to install it over the top. To move " +
+                                        "to it, uninstall BlindSight first and then install the " +
+                                        "new APK from the website. Your memories and settings are " +
+                                        "stored inside the app, so uninstalling removes them."
+                                ) ?: onResult(null)
+                            }
+                            return@thread
+                        }
+
                         val info = UpdateInfo(
                             versionCode = remoteVersionCode,
                             versionName = remoteVersionName,
                             apkUrl = apkUrl,
                             releaseNotes = releaseNotes,
                             apkBytes = apkBytes,
-                            apkSha256 = apkSha256
+                            apkSha256 = apkSha256,
+                            apkSigningSha256 = remoteSigning
                         )
                         mainHandler.post { onResult(info) }
                     } else {
@@ -244,6 +281,18 @@ class AppUpdateHelper(private val context: Context) {
     }
 
     /** Lowercase SHA-256 of a signing certificate, or null when unreadable. */
+    /**
+     * Reduces a certificate fingerprint to lowercase hex so keytool's
+     * colon-separated output and this app's own digest can be compared. An
+     * unrecognisable value becomes empty, which callers treat as "unknown" and
+     * never as a conflict.
+     */
+    private fun normaliseFingerprint(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val hex = raw.filter { it.isLetterOrDigit() }.lowercase()
+        return if (hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' }) hex else ""
+    }
+
     private fun fingerprintOf(signature: Signature?): String? {
         if (signature == null) return null
         return try {
