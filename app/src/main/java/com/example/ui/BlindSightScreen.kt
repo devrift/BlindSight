@@ -554,7 +554,9 @@ fun BlindSightScreen(
                     val primaryGuidanceText = if (uiState.statusText.isNotBlank()) {
                         uiState.statusText
                     } else {
-                        "Directly ahead is clear. Proceed with confidence."
+                        // Honest idle text. The old string described a scene that
+                        // was never analysed, and TalkBack reads it aloud as fact.
+                        "Ready. Tap to speak, or double-tap to describe what is ahead. Nothing analysed yet."
                     }
 
                     Text(

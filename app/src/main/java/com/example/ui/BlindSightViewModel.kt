@@ -1057,11 +1057,14 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         // Strip any other stray [ACTION:...] tags
         text = text.replace(Regex("\\[ACTION:.*?\\]"), "").trim()
         if (text.isBlank()) {
+            // A blank reply means nothing was understood or returned. It must
+            // never be turned into a "path is clear" claim: that would invent
+            // safety for a blind user. Fail loudly instead.
             text = when (_uiState.value.language) {
-                SupportedLanguage.HINDI -> "रास्ता सीधा खुला है। सुरक्षित आगे बढ़ें।"
-                SupportedLanguage.PUNJABI -> "ਰਾਸਤਾ ਸਿੱਧਾ ਖੁੱਲ੍ਹਾ ਹੈ। ਸੁਰੱਖਿਅਤ ਅੱਗੇ ਵਧੋ।"
-                SupportedLanguage.BENGALI -> "সামনের পথ খোলা আছে। সাবধানে এগিয়ে চলুন।"
-                else -> "Directly ahead is clear. Proceed with confidence."
+                SupportedLanguage.HINDI -> "मेरे पास बताने के लिए कुछ नहीं है। दृश्य का विश्लेषण नहीं हुआ। कृपया फिर से पूछें।"
+                SupportedLanguage.PUNJABI -> "ਮੇਰੇ ਕੋਲ ਦੱਸਣ ਲਈ ਕੁਝ ਨਹੀਂ ਹੈ। ਦ੍ਰਿਸ਼ ਦੀ ਜਾਂਚ ਨਹੀਂ ਹੋਈ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਪੁੱਛੋ।"
+                SupportedLanguage.BENGALI -> "বলার মতো কিছু নেই। দৃশ্যটি বিশ্লেষণ হয়নি। অনুগ্রহ করে আবার জিজ্ঞাসা করুন।"
+                else -> "I have nothing to report. The scene was not analysed. Please ask again."
             }
         }
 

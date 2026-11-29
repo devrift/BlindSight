@@ -472,7 +472,7 @@ class LocationWeatherHelper(private val context: Context) : LocationListener, Se
 
     /**
      * Provides an immediate 1-sentence conversational answer when asked "Where am I?"
-     * E.g.: "You are on Vikas Marg facing North. Nearest crossing is 50 meters ahead."
+     * E.g.: "You are on Vikas Marg facing North. I do not measure crossings."
      */
     suspend fun getConversationalLocationSummary(lang: SupportedLanguage): String {
         val (lat, lon) = getCoordinates()
@@ -488,9 +488,9 @@ class LocationWeatherHelper(private val context: Context) : LocationListener, Se
         }
 
         return if (lang == SupportedLanguage.HINDI) {
-            "आप $streetOrPlace पर हैं और आपका मुख $cardinal दिशा की ओर है। आगे 50 मीटर तक रास्ता खुला है।"
+            "आप $streetOrPlace पर हैं और आपका मुख $cardinal दिशा की ओर है। मैं क्रॉसिंग की दूरी नहीं मापता, इसलिए अगला क्रॉसिंग कितनी दूर है यह मैं नहीं बता सकता।"
         } else {
-            "You are on $streetOrPlace facing $cardinal. Nearest crossing is 50 meters ahead."
+            "You are on $streetOrPlace facing $cardinal. I do not measure crossings, so I cannot say how far the next one is."
         }
     }
 
