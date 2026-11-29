@@ -6,11 +6,13 @@ Project Report — Science Exhibition / Academic Project Review
 
 Category: Novel solution / indigenous design to a problem or challenge
 
-Submitted by: **[Your Name]**, [Class & Roll No.]
+Sub-theme: **Artificial Intelligence (AI) for Better Life**
 
-Guide / Mentor: **[Mentor Name]**
+Submitted by: **Aagastaya Verma & Lavyansh Verma**, Class 9
 
-Institution: **[School / College], [City]**
+Guide / Mentor: **Rumpa Dutt**
+
+Institution: **DAV Public School, East of Loni Road**
 
 Academic Year: 2026–27
 
@@ -20,23 +22,23 @@ Source repository: github.com/devrift/BlindSight — MIT License
 
 ## Certificate
 
-> This is to certify that the project entitled **"BlindSight — A Voice-First, Three-Tier Navigation and Awareness Companion for Blind and Low-Vision Users"** is a bona fide record of project work carried out by **[Your Name]** during the academic year 2026–27, under my supervision. The work embodied in this report is original and has not been submitted elsewhere for the award of any prize or degree.
+> This is to certify that the project entitled **"BlindSight — A Voice-First, Three-Tier Navigation and Awareness Companion for Blind and Low-Vision Users"** is a bona fide record of project work carried out by **Aagastaya Verma & Lavyansh Verma** during the academic year 2026–27, under my supervision. The work embodied in this report is original and has not been submitted elsewhere for the award of any prize or degree.
 >
-> **[Mentor Name & Designation]** — [Date & Place]
+> **Rumpa Dutt, Mentor** — [Date & Place]
 
 ## Declaration
 
-> I declare that this report describes my own work; that every hardware measurement, field test and software result stated here is genuine; that all external sources are acknowledged in Section VII; and that the limitations of the system are stated openly in Section VI and Appendix E, as a mobility aid must never over-promise.
+> We declare that this report describes our own work; that every hardware measurement, field test and software result stated here is genuine; that all external sources are acknowledged in Section VII; and that the limitations of the system are stated openly in Section VI and Appendix E, as a mobility aid must never over-promise.
 >
-> — **[Your Name]**
+> — **Aagastaya Verma & Lavyansh Verma**
 
 ## Acknowledgements
 
-> I thank my mentor **[Mentor Name]** for guidance and patience through every field-test failure; **[Institution]** for its facilities; my family and the volunteer testers whose blunt feedback — "the mic opens for one second then stops" — shaped versions 2 through 3.3; and the open-source communities whose work this project stands upon: Espressif, Ultralytics, the Flask and edge-tts maintainers, the React and Kotlin ecosystems, and the MDN contributors.
+> We thank our mentor **Rumpa Dutt** for guidance and patience through every field-test failure; **DAV Public School, East of Loni Road** for its facilities; my family and the volunteer testers whose blunt feedback — "the mic opens for one second then stops" — shaped versions 2 through 3.3; and the open-source communities whose work this project stands upon: Espressif, Ultralytics, the Flask and edge-tts maintainers, the React and Kotlin ecosystems, and the MDN contributors.
 
 ## Abstract
 
-> BlindSight is an affordable mobility aid for blind and low-vision pedestrians that speaks instead of showing. It combines three independent safety tiers: a network-free ultrasonic reflex on an ESP32 that commands "Stop" under 25 cm and steers the user between 25 and 45 cm; an offline edge-vision tier on a Raspberry Pi running a YOLOv8-nano ONNX model at roughly 1.5 seconds per frame; and a cloud companion — a voice-first progressive web app with a native Android shell — offering a wake word, conversational scene questions, personal memory and seven reply languages in human-sounding neural voices. One design rule governs the whole system: a mobility aid must fail loudly, never optimistically. The work was validated with up to 93 automated tests at its v3.3 delivery, continuous integration on every push, cloud-compiled Android builds, and iterative field trials on real Android, iPhone and Windows devices that exposed and fixed ten genuine defects. All code, firmware contracts and audit trails are public under the MIT licence.
+> BlindSight is an affordable mobility aid for blind and low-vision pedestrians that speaks instead of showing. It combines three independent safety tiers: a network-free ultrasonic reflex on an ESP32 that commands "Stop" under 25 cm and steers the user between 25 and 45 cm; an offline edge-vision tier on a Raspberry Pi running a YOLOv8-nano ONNX model at roughly 1.5 seconds per frame; and a cloud companion — a voice-first progressive web app with a native Android shell — offering a wake word, conversational scene questions, personal memory and seven reply languages in human-sounding neural voices. One design rule governs the whole system: a mobility aid must fail loudly, never optimistically. The work was validated with up to 93 automated tests at its v3.3 delivery, continuous integration on every push, cloud-compiled Android builds, and iterative field trials on real Android, iPhone and Windows devices that exposed and fixed ten genuine defects. All code, firmware contracts and audit trails are public under the MIT licence. The work is presented under the sub-theme "Artificial Intelligence (AI) for Better Life": intelligence that serves the pedestrian, not the other way round.
 
 ## Contents
 

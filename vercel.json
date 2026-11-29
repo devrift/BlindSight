@@ -44,5 +44,6 @@
       "source": "/((?!api/|.*\\..*).*)",
       "destination": "/index.html"
     }
-  ]
+  ],
+  "ignoreCommand": "[ \"$VERCEL_GIT_COMMIT_REF\" = \"ci-logs\" ]"
 }
