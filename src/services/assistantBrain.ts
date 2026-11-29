@@ -35,10 +35,14 @@ export class AssistantBrain {
     }
 
     // 4. Battery Level Check
+    // This used to answer with a fixed, confident percentage. Nothing in the web
+    // app ever read a battery - the number was invented, and a user who planned a
+    // journey around it would be planning around a lie. The Android app does read
+    // the real phone battery; this one says what it cannot see.
     if (this.containsAny(clean, ['battery', 'battery status', 'battery level', 'how much battery', 'check battery', 'what is my battery'])) {
       return langCode === 'hi'
-        ? 'बैटरी सामान्य संचालन में है, लगभग 88 प्रतिशत और नेविगेशन के लिए तैयार है।'
-        : 'Battery is at 88 percent and operating normally.';
+        ? 'मैं यहाँ से बैटरी नहीं पढ़ सकता। एंड्रॉयड ऐप अपने फ़ोन की असली बैटरी बताता है।'
+        : 'I cannot read a battery from here. In the Android app I can tell you your phone battery; on the web I cannot see either your phone or your glasses.';
     }
 
     // 5. Flashlight / Torch
@@ -54,8 +58,8 @@ export class AssistantBrain {
     // 6. Device Status / Reflex Status
     if (this.containsAny(clean, ['read status', 'system status', 'device status', 'sensors status', 'status report'])) {
       return langCode === 'hi'
-        ? 'सिस्टम स्थिति: वॉयस रिकॉग्निशन सक्रिय, ऑन-डिवाइस स्पीच तैयार, और पराश्रव्य संवेदक 2 मीटर तक पथ की निगरानी कर रहे हैं।'
-        : 'System status: voice assistant ready, on-device speech synthesis active, ultrasonic reflex sensors monitoring path up to 2 meters ahead.';
+        ? 'सिस्टम स्थिति: वॉयस सहायक तैयार है और आवाछ इसी डिवाइस पर बोली जाती है। दूरी संवेदक केवल चश्मा जुड़े होने पर ही मापते हैं - वे लगभग एक मीटर आगे तक देखते हैं। चश्मे के बिना मैं कुछ नहीं माप सकता।'
+        : 'System status: voice assistant ready, and speech is spoken by this device. The distance sensors measure only while the glasses are connected - they read about a metre ahead, not further. Without the glasses I cannot measure anything.';
     }
 
     // 7. Name & Identity ("whats your name", "who are you", "aapka naam kya hai")
@@ -72,7 +76,7 @@ export class AssistantBrain {
     // 8. BlindSight Smart Glasses & Features
     if (this.containsAny(clean, ['what is blindsight', 'about blindsight'])) {
       return langCode === 'hi'
-        ? 'ब्लाइंडसाइट एक बुद्धिमान स्मार्ट ग्लास प्रणाली है जो दृष्टिबाधित व्यक्तियों को स्वतंत्र रूप से नेविगेट करने में मदद करती है। यह पराश्रव्य (अल्ट्रासोनिक) बाधा संसूचन, कंप्यूटर विज़न और वॉयस असिस्टेंट का उपयोग करती है।'
+        ? 'ब्लाइंडसाइट आगस्तय वर्मा और लव्यांश वर्मा द्वारा बनाई गई सहायक स्मार्ट ग्लास प्रणाली है। तीन लेज़र दूरी संवेदक लगभग एक मीटर आगे की बाधाओं को मापते हैं, कैमरा दृश्य का वर्णन जोड़ता है, और सब कुछ दिखाने के बजाय बोलकर बताया जाता है।'
         : // Corrected against the real hardware: three VL53L0X laser time-of-flight
         // sensors (about 1.2 m indoors), not ultrasonic echolocation, and not
         // "2 meters" - a number nothing in the system ever measured.

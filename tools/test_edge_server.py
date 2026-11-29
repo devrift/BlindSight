@@ -37,6 +37,7 @@ import importlib
 import importlib.util
 import inspect
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -554,14 +555,43 @@ def main() -> int:
         "cannot confirm your glasses are" in offline_brain,
     )
 
-    web_brain = REPO_ROOT / "src" / "services" / "assistantBrain.ts"
-    if web_brain.is_file():
-        web_text = web_brain.read_text()
+    # There are three offline brains, not two, and the original check scanned
+    # only jarvis_voice.py and assistantBrain.ts. The third - companionState.ts -
+    # carried the same forbidden phrases plus an invented battery reading, and
+    # nothing looked at it. Every file that can answer a user is listed here, so
+    # a fourth brain cannot appear unscanned.
+    brains = {
+        "Pi gateway brain": EDGE_DIR / "jarvis_voice.py",
+        "web brain": REPO_ROOT / "src" / "services" / "assistantBrain.ts",
+        "web local-command brain": REPO_ROOT / "src" / "services" / "companionState.ts",
+        "Android offline brain": (
+            REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
+            / "data" / "repository" / "CompanionRepository.kt"
+        ),
+    }
+    battery_admissions = {
+        "Pi gateway brain": "I cannot read the glasses battery",
+        "web brain": "I cannot read a battery from here",
+        "web local-command brain": "I cannot read a battery from here",
+        "Android offline brain": "I could not read the battery level",
+    }
+    for label, path in brains.items():
+        assert path.is_file(), f"{label} moved or vanished: {path}"
+        text = path.read_text()
         for phrase in forbidden_assurances:
-            check(
-                f"the web offline brain never asserts {phrase!r}",
-                phrase not in web_text,
-            )
+            check(f"the {label} never asserts {phrase!r}", phrase not in text)
+        # Asking for a battery level used to be answered with a fixed, confident
+        # percentage in all four brains. Only the Android app can read one at all
+        # (BatteryManager, for the phone). The glasses have no fuel gauge and no
+        # BLE battery characteristic, so nothing here can report their level.
+        check(
+            f"the {label} does not invent a battery percentage",
+            not re.search(r"\d{1,3}\s*(?:percent|प्रतिशत)", text),
+        )
+        check(
+            f"the {label} admits what it cannot measure",
+            battery_admissions[label] in text,
+        )
 
     # ------------------------------------------- Vercel speech function (/api/tts)
     # The Android app speaks through https://blindsightai.vercel.app/api/tts, so

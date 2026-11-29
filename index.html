@@ -113,15 +113,15 @@
             </div>
             <div class="stat-card">
               <div class="stat-num">&lt;25 cm</div>
-              <div class="stat-label">Critical Ultrasonic Reflex Stop</div>
+              <div class="stat-label">Critical Laser Reflex Stop</div>
             </div>
             <div class="stat-card">
               <div class="stat-num">4 Languages</div>
               <div class="stat-label">Accessible Spoken Voice Synthesis</div>
             </div>
             <div class="stat-card">
-              <div class="stat-num">112 px</div>
-              <div class="stat-label">Accessible Giant Push-To-Talk Mic</div>
+              <div class="stat-num">260 dp</div>
+              <div class="stat-label">The Ally Orb, Filled by the Voice</div>
             </div>
           </div>
         </div>
@@ -140,7 +140,7 @@
                 <strong style="font-size:0.92rem;">Network-Free ESP32 + DAC</strong>
               </div>
               <p style="font-size:0.86rem; color:var(--text-muted); margin:0;">
-                Three HC-SR04 sensors pulse continuously. Stops instantly under 25 cm; steers 25–45 cm over PCM5102 I2S DAC. Protection survives total Wi-Fi loss.
+                On the glasses build, three VL53L0X laser time-of-flight sensors run in continuous ranging mode at roughly 30 readings a second each, covering left, centre and right; the earlier cane build used HC-SR04 ultrasonics. Under 25 cm it says stop, 25–45 cm it steers, over a PCM5102 I2S DAC. All of it runs on the glasses themselves, so it survives total Wi-Fi loss.
               </p>
             </div>
 
@@ -326,8 +326,8 @@ python edge_server/server.py</pre>
             </div>
           </div>
 
-          <!-- Ultrasonic Thresholds -->
-          <h3 style="margin-top: 30px; margin-bottom: 12px; color: var(--text-bright);">Ultrasonic Reflex Thresholds</h3>
+          <!-- Distance Reflex Thresholds -->
+          <h3 style="margin-top: 30px; margin-bottom: 12px; color: var(--text-bright);">Distance Reflex Thresholds</h3>
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px;">
             <div class="glass-card" style="border-left: 4px solid #f43f5e;">
               <strong style="color: #f43f5e; font-size: 1.1rem; display: block;">&lt; 25 cm</strong>
@@ -466,8 +466,9 @@ python edge_server/server.py</pre>
 
           <div class="callout safety">
             <ul>
-              <li><strong>Glasses-first mobility:</strong> BlindSight is worn like ordinary glasses and needs nothing in the hand: a laser distance-sensor reflex (&lt;25 cm stop protection) paired with camera vision that perceives head-height hazards, stairs, doors and path clearance. It is an electronic alternative to a white cane, not an accessory to one.</li>
-              <li><strong>Ultrasonic Material Factors:</strong> Extremely soft acoustic-absorbing fabrics (e.g. heavy wool coats) can soften 40 kHz echoes.</li>
+              <li><strong>It does not replace a cane.</strong> Three narrow laser beams see roughly a metre ahead, in three fixed directions. They cannot see a kerb, a hole, a pane of glass, or anything to the side. Until this has been tested with blind pedestrians rather than by its builders, a cane remains the primary aid and BlindSight is an addition to it.</li>
+              <li><strong>Range and material:</strong> The VL53L0X laser sensors are rated to about 2 m and reach roughly 1.2 m indoors; dark, matte and soft surfaces absorb infrared and shorten that. The cane-era HC-SR04 ultrasonics had their own blind spot: soft fabric could absorb a 40 kHz echo.</li>
+              <li><strong>Scene vision is slow:</strong> about 1.5 seconds per frame on a Raspberry Pi. It describes a scene; it does not reflex.</li>
               <li><strong>Autonomous Reflex:</strong> The alerts are generated on the ESP32 itself with no network at all, so they still warn you if the phone battery or the Wi-Fi dies.</li>
             </ul>
           </div>
