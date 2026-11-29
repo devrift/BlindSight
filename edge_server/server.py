@@ -14,6 +14,8 @@ import base64
 import json
 import os
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -43,6 +45,22 @@ except ImportError:
 
 app = Flask(__name__)
 
+# A Raspberry Pi 3B+ has 1 GB of RAM and request.get_data() buffers the whole
+# body in memory. Without a ceiling, one oversized POST - a phone uploading a
+# full-resolution photo, or anything hostile on the local network - can push the
+# gateway into the OOM killer and take the vision tier down with it. 12 MB leaves
+# room for a large base64 frame (a 5 MB JPEG becomes about 7 MB of JSON) while
+# still refusing anything absurd.
+MAX_UPLOAD_BYTES = 12 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
+
+# Flask serves requests on parallel threads by default, and every voice route
+# shares ONE jarvis_assistant object with ONE conversation history, plus ONE
+# physical microphone. Two overlapping requests used to interleave their turns in
+# that history and could both record from the mic at once, garbling each other.
+MIC_LOCK = threading.Lock()
+ASSISTANT_LOCK = threading.Lock()
+
 # System state.
 # SAFETY RULE: these globals must never claim a clear path by default. An empty
 # string means "no analysis has happened", which downstream code treats as
@@ -65,9 +83,21 @@ def _store_frame(image_bytes: bytes) -> bool:
     global last_frame_timestamp
     if not image_bytes or len(image_bytes) < 100:
         return False
-    tmp_path = LATEST_FRAME.with_suffix(".jpg.tmp")
+    # The temporary name must be unique per call. It used to be a fixed
+    # "latest.jpg.tmp", so two concurrent uploads (phone camera and glasses both
+    # posting) wrote into the SAME temporary file and os.replace then published
+    # whichever mixture survived - a torn JPEG, which yields garbage detections
+    # and therefore garbage steering advice.
     try:
-        with open(tmp_path, "wb") as f:
+        handle, tmp_name = tempfile.mkstemp(
+            dir=str(LATEST_FRAME.parent), prefix=".latest-", suffix=".jpg.tmp"
+        )
+        tmp_path = Path(tmp_name)
+    except OSError as e:
+        print(f"frame store failed: cannot create a temporary file: {e}")
+        return False
+    try:
+        with os.fdopen(handle, "wb") as f:
             f.write(image_bytes)
             f.flush()
             os.fsync(f.fileno())
@@ -150,6 +180,23 @@ def health():
     })
 
 
+@app.errorhandler(413)
+def upload_too_large(_error):
+    """Answer an oversized upload in JSON instead of Werkzeug's HTML page.
+
+    A blind user's client reads the body, so a 413 must say plainly what was
+    refused and why, not serve a web page.
+    """
+    return jsonify({
+        "ok": False,
+        "error": "upload_too_large",
+        "detail": (
+            f"That upload is larger than the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB "
+            "this gateway accepts. Nothing was stored or analysed."
+        ),
+    }), 413
+
+
 @app.route("/api/voice", methods=["POST"])
 def api_voice():
     """Full voice round-trip: raw audio bytes in -> audio response out.
@@ -179,12 +226,14 @@ def api_voice():
     lang = request.args.get("lang", "en")
 
     if jarvis_assistant is not None:
-        turn = jarvis_assistant.process_full_voice_turn(
-            audio_data,
-            vision_context=vision_ctx,
-            lang=lang,
-            play_local=False
-        )
+        # One assistant, one conversation history: never run two turns at once.
+        with ASSISTANT_LOCK:
+            turn = jarvis_assistant.process_full_voice_turn(
+                audio_data,
+                vision_context=vision_ctx,
+                lang=lang,
+                play_local=False
+            )
         audio_out = turn.get("audio_bytes", b"")
         if not audio_out:
             # The engine ran but produced no audio. Say so instead of returning
@@ -285,18 +334,23 @@ def api_chat():
 
     engine_missing = jarvis_assistant is None
     if not engine_missing:
-        reply = jarvis_assistant.route_command(
-            prompt,
-            image_path=frame_to_use,
-            has_uploaded_image=has_uploaded_image,
-            vision_context=vision_ctx,
-            lang=lang
-        )
+        # One assistant, one conversation history: never run two turns at once.
+        with ASSISTANT_LOCK:
+            reply = jarvis_assistant.route_command(
+                prompt,
+                image_path=frame_to_use,
+                has_uploaded_image=has_uploaded_image,
+                vision_context=vision_ctx,
+                lang=lang
+            )
     else:
-        # The old text claimed "obstacle sensors are monitoring your path".
-        # This Pi has no sensors attached, so that was a false reassurance.
+        # The old text claimed "obstacle sensors are monitoring your path", and
+        # then reassured the user that the glasses would keep warning them on
+        # their own. This gateway has no sensors attached and no way to know
+        # whether any glasses are switched on, so both were false reassurance
+        # about the one thing a blind pedestrian must not be misled about.
         reply = ("The local assistant engine is not loaded, so I cannot answer that. "
-                 "Your glasses distance sensors still warn you independently.")
+                 "I also cannot confirm anything about the path ahead.")
 
     # degraded is now a real signal: the brain is missing, or the user asked
     # about the scene and we had no frame to look at.
@@ -352,17 +406,21 @@ def api_listen_mic():
     vision_ctx = last_vision_description if (time.time() - last_frame_timestamp < 45.0) else ""
     lang = request.args.get("lang", "en")
 
-    # Record from hardware mic
-    audio_raw = jarvis_assistant.record_mic_audio(duration=3.5)
+    # Record from hardware mic. There is exactly one microphone, so two
+    # overlapping /api/listen calls used to record over each other and both
+    # transcriptions came back garbled.
+    with MIC_LOCK:
+        audio_raw = jarvis_assistant.record_mic_audio(duration=3.5)
     if not audio_raw:
         return jsonify(error="Failed to record audio", ok=False), 500
 
-    turn = jarvis_assistant.process_full_voice_turn(
-        audio_raw,
-        vision_context=vision_ctx,
-        lang=lang,
-        play_local=True  # also speak out PC speakers
-    )
+    with ASSISTANT_LOCK:
+        turn = jarvis_assistant.process_full_voice_turn(
+            audio_raw,
+            vision_context=vision_ctx,
+            lang=lang,
+            play_local=True  # also speak out PC speakers
+        )
 
     return jsonify({
         "ok": True,

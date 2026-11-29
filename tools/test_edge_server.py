@@ -38,6 +38,7 @@ import inspect
 import json
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -400,6 +401,81 @@ def main() -> int:
         "apk route answers without a 500 (404 is fine when no APK is present)",
         resp.status_code in (200, 404),
         str(resp.status_code),
+    )
+
+    # ------------------------------------------- shared gateway under load
+    # A Pi with 1 GB of RAM buffers whole request bodies, has one physical
+    # microphone, one assistant conversation history and one shared frame file.
+    # None of that was protected, so these checks pin the protections.
+    check(
+        "the gateway caps how large an upload may be",
+        app.config.get("MAX_CONTENT_LENGTH") == server.MAX_UPLOAD_BYTES
+        and server.MAX_UPLOAD_BYTES > 0,
+        str(app.config.get("MAX_CONTENT_LENGTH")),
+    )
+
+    real_limit = app.config["MAX_CONTENT_LENGTH"]
+    app.config["MAX_CONTENT_LENGTH"] = 1024
+    resp = client.post("/api/voice", data=b"x" * 4096)
+    body = resp.get_json(silent=True) or {}
+    check(
+        "an oversized upload is refused with 413 JSON, not an HTML page",
+        resp.status_code == 413
+        and body.get("error") == "upload_too_large"
+        and body.get("ok") is False,
+        f"status {resp.status_code} body {sorted(body)}",
+    )
+    app.config["MAX_CONTENT_LENGTH"] = real_limit
+
+    # Two uploads at once must publish exactly one of the two payloads. With the
+    # old fixed temporary filename both writers shared "latest.jpg.tmp" and could
+    # publish a mixture, which detects garbage and then advises a wrong step.
+    # NOTE: this is a smoke test, not proof. Losing that race needs the two
+    # writes to actually overlap, and at 4 KB they rarely do - re-injecting the
+    # old code left this check green. The assertion that really pins the fix is
+    # the source check below it.
+    payload_a = b"\xff\xd8\xff\xe0" + b"A" * 4000 + b"\xff\xd9"
+    payload_b = b"\xff\xd8\xff\xe0" + b"B" * 4000 + b"\xff\xd9"
+    torn_rounds = 0
+    for _ in range(25):
+        workers = [
+            threading.Thread(target=server._store_frame, args=(payload_a,)),
+            threading.Thread(target=server._store_frame, args=(payload_b,)),
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        if server.LATEST_FRAME.read_bytes() not in (payload_a, payload_b):
+            torn_rounds += 1
+    check(
+        "concurrent frame uploads never publish a torn JPEG",
+        torn_rounds == 0,
+        f"{torn_rounds} of 25 rounds were torn",
+    )
+    check(
+        "no temporary frame files are left behind",
+        not list(server.LATEST_FRAME.parent.glob(".latest-*.jpg.tmp")),
+        str([f.name for f in server.LATEST_FRAME.parent.glob(".latest-*")]),
+    )
+
+    gateway_source = (EDGE_DIR / "server.py").read_text()
+    check(
+        "the frame temporary file is no longer one fixed name",
+        'with_suffix(".jpg.tmp")' not in gateway_source,
+    )
+    check(
+        "the single microphone is behind a mutex",
+        "with MIC_LOCK:" in gateway_source,
+    )
+    check(
+        "every stateful assistant turn is behind a mutex",
+        gateway_source.count("with ASSISTANT_LOCK:") >= 3,
+        str(gateway_source.count("with ASSISTANT_LOCK:")),
+    )
+    check(
+        "the gateway no longer promises the glasses warn independently",
+        "still warn you independently" not in gateway_source,
     )
 
     # ------------------------------------------------- published update feed
