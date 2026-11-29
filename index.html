@@ -1,576 +1,582 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>BlindSight — Voice-First Navigation Companion</title>
-  <meta name="description" content="Technical showcase and documentation for BlindSight: an accessible, voice-first navigation companion for blind and low-vision users featuring an ESP32 distance-sensor reflex, edge intelligence, and a native Android companion.">
+  <title>BlindSight — Glasses that say what is ahead</title>
+  <meta name="description" content="BlindSight is a pair of glasses for blind and low-vision walkers. Three laser distance sensors warn about what is ahead without a phone, a network or a screen. Built by two Class 9 students.">
+  <meta name="theme-color" content="#05070c">
   <link rel="icon" type="image/svg+xml" href="/assets/img/icon.svg">
   <link rel="alternate icon" type="image/png" href="/assets/img/favicon.png">
-  <link rel="stylesheet" href="/assets/css/style.css">
+
+  <style>
+    /* One file, no dependencies, no script. Everything a screen reader needs is
+       in the markup; everything a judge needs is on the page. */
+    *, *::before, *::after { box-sizing: border-box; }
+
+    :root {
+      --bg: #05070c;
+      --panel: rgba(255, 255, 255, 0.035);
+      --panel-strong: rgba(255, 255, 255, 0.06);
+      --line: rgba(255, 255, 255, 0.10);
+      --line-strong: rgba(255, 255, 255, 0.18);
+      --text: #eef2f7;
+      --muted: #a3afbf;
+      --faint: #7c8798;
+      --amber: #f5a524;
+      --amber-deep: #d97706;
+      --sky: #56c8f5;
+      --rose: #ff6b81;
+      --emerald: #34d399;
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+
+    html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+    body {
+      margin: 0;
+      background:
+        radial-gradient(1100px 600px at 50% -8%, #17203a 0%, rgba(23, 32, 58, 0) 62%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 17px;
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .wrap { width: 100%; max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+    .narrow { max-width: 74ch; }
+
+    a { color: var(--sky); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+    a:hover { color: #8fdcfb; }
+    :focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; border-radius: 4px; }
+
+    .skip {
+      position: absolute; left: -9999px; top: 0;
+      background: var(--amber); color: #000; padding: 12px 18px;
+      font-weight: 700; border-radius: 0 0 10px 0; z-index: 10;
+    }
+    .skip:focus { left: 0; }
+
+    /* ------------------------------------------------------------------ masthead */
+    .masthead { padding: 22px 0 8px; }
+    .masthead-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 750; letter-spacing: -0.01em;
+             color: var(--text); text-decoration: none; font-size: 1.02rem; }
+    .brand img { width: 26px; height: 26px; border-radius: 7px; }
+    .masthead-links { display: flex; gap: 20px; flex-wrap: wrap; font-size: 0.92rem; }
+    .masthead-links a { color: var(--muted); text-decoration: none; }
+    .masthead-links a:hover { color: var(--text); }
+
+    /* ---------------------------------------------------------------------- hero */
+    .hero { padding: 54px 0 30px; }
+    .kicker {
+      display: inline-flex; align-items: center; gap: 9px;
+      font-family: var(--mono); font-size: 12px; font-weight: 600;
+      letter-spacing: 0.13em; text-transform: uppercase;
+      color: var(--amber); background: rgba(245, 165, 36, 0.10);
+      border: 1px solid rgba(245, 165, 36, 0.30);
+      padding: 6px 15px; border-radius: 999px; margin-bottom: 24px;
+    }
+    h1 {
+      font-size: clamp(2.1rem, 6vw, 3.5rem);
+      line-height: 1.12; letter-spacing: -0.028em; font-weight: 780;
+      margin: 0 0 22px; max-width: 20ch;
+    }
+    h1 .accent {
+      background: linear-gradient(120deg, #fff 0%, #fed7aa 40%, var(--amber) 100%);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .standfirst { font-size: 1.16rem; color: var(--muted); max-width: 60ch; margin: 0 0 32px; }
+    .standfirst strong { color: var(--text); font-weight: 620; }
+
+    .actions { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 16px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 10px;
+      font-size: 1rem; font-weight: 650; padding: 14px 24px;
+      border-radius: 13px; text-decoration: none;
+      border: 1px solid transparent; transition: transform .18s ease, box-shadow .18s ease;
+    }
+    .btn svg { width: 19px; height: 19px; flex: none; }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--amber), var(--amber-deep));
+      color: #12080a; box-shadow: 0 12px 30px -12px rgba(245, 165, 36, .75);
+    }
+    .btn-ghost {
+      background: var(--panel-strong); color: var(--text);
+      border-color: var(--line-strong);
+    }
+    .btn:hover { transform: translateY(-2px); color: inherit; }
+    .btn-primary:hover { color: #12080a; box-shadow: 0 16px 34px -12px rgba(245, 165, 36, .9); }
+    .btn-ghost:hover { color: #fff; border-color: rgba(255, 255, 255, .3); }
+    .fineprint { font-size: 0.9rem; color: var(--faint); margin: 0; }
+
+    /* --------------------------------------------------------------------- stats */
+    .stats {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px;
+      margin: 46px 0 0; padding-top: 26px; border-top: 1px solid var(--line);
+    }
+    @media (max-width: 760px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+    .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 15px; }
+    .stat b {
+      display: block; font-family: var(--mono); font-size: 1.5rem;
+      font-weight: 800; color: var(--amber); line-height: 1.2; letter-spacing: -0.02em;
+    }
+    .stat span { display: block; font-size: 0.83rem; color: var(--muted); line-height: 1.45; margin-top: 4px; }
+
+    /* ------------------------------------------------------------------ sections */
+    section { padding: 62px 0 6px; }
+    h2 {
+      font-size: clamp(1.5rem, 3.4vw, 2.05rem); line-height: 1.2;
+      letter-spacing: -0.022em; font-weight: 740; margin: 0 0 14px;
+    }
+    h3 { font-size: 1.08rem; font-weight: 700; margin: 0 0 8px; letter-spacing: -0.01em; }
+    .lede { color: var(--muted); font-size: 1.06rem; max-width: 66ch; margin: 0 0 28px; }
+    .lede + .lede { margin-top: -14px; }
+    p { margin: 0 0 16px; }
+
+    .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 0 0 26px; }
+    @media (max-width: 860px) { .cards { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel); border: 1px solid var(--line);
+      border-radius: 16px; padding: 24px; position: relative;
+    }
+    .card:hover { background: var(--panel-strong); border-color: var(--line-strong); }
+    .card .num {
+      font-family: var(--mono); font-size: 12px; font-weight: 700;
+      letter-spacing: 0.1em; text-transform: uppercase; color: var(--amber);
+      display: block; margin-bottom: 12px;
+    }
+    .card p { font-size: 0.95rem; color: var(--muted); margin: 0; }
+    .card p + p { margin-top: 10px; }
+
+    /* --------------------------------------------------------------- said-what */
+    .said { display: grid; gap: 10px; margin: 0 0 26px; }
+    .said-row {
+      display: grid; grid-template-columns: 150px 1fr; gap: 18px; align-items: baseline;
+      background: var(--panel); border: 1px solid var(--line); border-left-width: 4px;
+      border-radius: 12px; padding: 15px 18px;
+    }
+    @media (max-width: 620px) { .said-row { grid-template-columns: 1fr; gap: 5px; } }
+    .said-row .dist { font-family: var(--mono); font-weight: 800; font-size: 1.02rem; }
+    .said-row .words { color: var(--text); font-size: 0.98rem; }
+    .said-row .words em { color: var(--muted); font-style: normal; }
+    .r-stop { border-left-color: var(--rose); } .r-stop .dist { color: var(--rose); }
+    .r-steer { border-left-color: var(--amber); } .r-steer .dist { color: var(--amber); }
+    .r-care { border-left-color: var(--sky); } .r-care .dist { color: var(--sky); }
+    .r-clear { border-left-color: var(--emerald); } .r-clear .dist { color: var(--emerald); }
+
+    .note {
+      background: rgba(245, 165, 36, 0.07); border: 1px solid rgba(245, 165, 36, 0.24);
+      border-left: 4px solid var(--amber); border-radius: 12px;
+      padding: 17px 20px; margin: 0 0 26px; font-size: 0.98rem; color: var(--muted);
+    }
+    .note strong { color: var(--text); }
+
+    /* ------------------------------------------------------------------- limits */
+    .limits { list-style: none; margin: 0 0 26px; padding: 0; display: grid; gap: 12px; }
+    .limits li {
+      background: var(--panel); border: 1px solid var(--line);
+      border-radius: 12px; padding: 16px 18px; font-size: 0.97rem; color: var(--muted);
+    }
+    .limits li strong { color: var(--text); font-weight: 680; }
+    .limits li.lead-limit { border-left: 4px solid var(--rose); }
+
+    /* -------------------------------------------------------------------- specs */
+    .specs { width: 100%; border-collapse: collapse; margin: 0 0 26px; font-size: 0.95rem; }
+    .specs caption { text-align: left; color: var(--faint); font-size: 0.88rem; padding-bottom: 10px; }
+    .specs th, .specs td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    .specs th { width: 34%; color: var(--muted); font-weight: 600; }
+    .specs td { color: var(--text); }
+    .specs tr:last-child th, .specs tr:last-child td { border-bottom: none; }
+    .specs tbody tr:hover { background: var(--panel); }
+
+    /* ------------------------------------------------------------------ makers */
+    .makers { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin: 0 0 26px; }
+    @media (max-width: 620px) { .makers { grid-template-columns: 1fr; } }
+    .maker { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 22px 24px; }
+    .maker .name { font-size: 1.12rem; font-weight: 700; margin: 0 0 4px; }
+    .maker .role { font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em;
+                   text-transform: uppercase; color: var(--amber); margin: 0 0 12px; }
+    .maker p { font-size: 0.94rem; color: var(--muted); margin: 0; }
+
+    blockquote {
+      margin: 0 0 28px; padding: 4px 0 4px 24px;
+      border-left: 3px solid var(--amber);
+      font-size: 1.22rem; line-height: 1.55; letter-spacing: -0.015em;
+      color: var(--text); font-weight: 500; max-width: 46ch;
+    }
+    blockquote cite {
+      display: block; margin-top: 12px; font-size: 0.88rem; font-style: normal;
+      font-family: var(--mono); color: var(--faint); letter-spacing: 0.02em;
+    }
+
+    /* ------------------------------------------------------------------ footer */
+    footer {
+      margin-top: 66px; padding: 34px 0 46px;
+      border-top: 1px solid var(--line); color: var(--faint); font-size: 0.9rem;
+    }
+    .foot-row { display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+    .foot-links { display: flex; gap: 18px; flex-wrap: wrap; }
+    .foot-links a { color: var(--muted); text-decoration: none; }
+    .foot-links a:hover { color: var(--text); }
+
+    hr.rule { border: none; border-top: 1px solid var(--line); margin: 44px 0 0; }
+
+    /* ------------------------------------------------------------------- print */
+    @media print {
+      body { background: #fff; color: #000; font-size: 11.5pt; }
+      .skip, .actions, .masthead-links { display: none; }
+      a { color: #000; text-decoration: underline; }
+      .card, .stat, .said-row, .limits li, .maker, .note { background: #fff; border-color: #bbb; }
+      .stat b, .card .num, .maker .role, .kicker { color: #8a5a00; }
+      h1 .accent { color: #000; -webkit-text-fill-color: #000; background: none; }
+      .lede, p, .card p, .limits li, .maker p, .specs th { color: #222; }
+      section { padding: 20pt 0 0; }
+      .hero { padding: 10pt 0; }
+    }
+  </style>
 </head>
+
 <body>
+  <a class="skip" href="#main">Skip to the content</a>
 
-  <!-- Ambient Floating Mesh Glow Orbs -->
-  <div class="ambient-glow-wrap" aria-hidden="true">
-    <div class="glow-orb glow-orb-1"></div>
-    <div class="glow-orb glow-orb-2"></div>
-    <div class="glow-orb glow-orb-3"></div>
-  </div>
-
-  <!-- Scroll Progress Indicator Bar -->
-  <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
-
-  <!-- Floating Glassmorphic Top Navbar -->
-  <div class="nav-wrap">
-    <header class="nav">
-      <a class="brand" href="/">
-        <img class="brand-icon" src="/assets/img/icon.svg" alt="BlindSight Logo">
+  <div class="masthead">
+    <div class="wrap masthead-row">
+      <a class="brand" href="/index.html">
+        <img src="/assets/img/icon.svg" alt="" width="26" height="26">
         <span>BlindSight</span>
-        <span class="badge-ver bs-ver">latest</span>
       </a>
-
-      <nav class="nav-links">
-        <a href="/app.html">Open the App</a>
-        <a href="#overview" class="active">Overview</a>
-        <a href="#quickstart">Quickstart</a>
-        <a href="#architecture">Architecture</a>
-        <a href="#workflow-setup">Setup Guide</a>
-        <a href="#voice-commands">Commands</a>
-        <a href="#android-app">Android APK</a>
+      <nav class="masthead-links" aria-label="Site">
+        <a href="#how">How it works</a>
+        <a href="#said">What it says</a>
+        <a href="#limits">What it cannot do</a>
+        <a href="#specs">Specifications</a>
+        <a href="/technical.html">Technical reference</a>
       </nav>
-
-      <div class="nav-cta">
-        <button class="search-trigger" data-search-trigger aria-label="Search documentation">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-          <span>Search docs...</span>
-          <kbd>⌘K</kbd>
-        </button>
-
-        <button class="icon-btn" data-theme-toggle aria-label="Toggle theme">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"></path></svg>
-        </button>
-
-        <a class="icon-btn" href="https://github.com/devrift/blindsight" target="_blank" rel="noopener noreferrer" aria-label="GitHub Repository">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5A11.5 11.5 0 0 0 .5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.54-3.87-1.54-.53-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.02 1.75 2.68 1.24 3.34.95.1-.74.4-1.25.72-1.53-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.77 1.05.77 2.12v3.14c0 .31.2.67.8.56A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5z"/></svg>
-        </a>
-
-        <button class="icon-btn nav-burger" data-nav-burger aria-label="Open mobile menu">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 6h16M4 12h16M4 18h16"></path></svg>
-        </button>
-      </div>
-    </header>
+    </div>
   </div>
 
-  <!-- Main Container -->
-  <main class="wrap">
+  <main id="main">
+    <div class="wrap">
 
-    <!-- =================================================================== Hero Header -->
-    <section class="hero" id="overview">
-      <div class="hero-grid">
-        <div>
-          <div class="kicker">
-            <span class="pulse-dot"></span>
-            <span>Official Launch &bull; <span class="bs-ver">latest</span> build</span>
+      <!-- ================================================================ hero -->
+      <header class="hero">
+        <p class="kicker">IRIS National Fair 2026&#8211;27 &bull; AI for Better Life</p>
+
+        <h1>Glasses that say <span class="accent">what is ahead</span>, and which way to step.</h1>
+
+        <p class="standfirst">
+          A white cane tells you about the ground. It cannot tell you about the window left open
+          at head height, the scooter parked across the pavement, the low branch.
+          BlindSight measures the space in front of a walker with three laser distance sensors
+          worn like ordinary glasses, and <strong>speaks</strong>. The warning is made on the
+          glasses themselves, so it still works with no phone, no Wi-Fi and no signal.
+        </p>
+
+        <div class="actions">
+          <a class="btn btn-primary" href="/app.html">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            Open the voice app
+          </a>
+          <a class="btn btn-ghost" href="/BlindSight.apk" download="BlindSight.apk">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Download for Android
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/devrift/BlindSight" rel="noopener">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5A11.5 11.5 0 0 0 .5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.54-3.87-1.54-.53-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.02 1.75 2.68 1.24 3.34.95.1-.74.4-1.25.72-1.53-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.77 1.05.77 2.12v3.14c0 .31.2.67.8.56A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5z"/></svg>
+            Read the source
+          </a>
+        </div>
+        <p class="fineprint">
+          Free and open source under the MIT licence. The web app works on iPhone and desktop too.
+        </p>
+
+        <div class="stats">
+          <div class="stat"><b>&lt;25 cm</b><span>Says &ldquo;stop&rdquo; &mdash; measured on the glasses, with no network</span></div>
+          <div class="stat"><b>33 ms</b><span>Measurement budget per sensor &mdash; about 30 readings a second</span></div>
+          <div class="stat"><b>~1 m</b><span>How far the lasers see indoors</span></div>
+          <div class="stat"><b>4</b><span>Spoken languages: English, Hindi, Punjabi, Bengali</span></div>
+        </div>
+      </header>
+
+      <hr class="rule">
+
+      <!-- ============================================================== why -->
+      <section id="why" class="narrow">
+        <h2>Why it speaks instead of showing</h2>
+        <p class="lede">
+          A screen is useless here, and a buzzer is not enough. Four different beeps have to be
+          learned, and they cannot say anything as subtle as <em>there is a low branch, step down
+          and go left</em>. So BlindSight talks, in the language the person already thinks in.
+        </p>
+        <p>
+          That puts a heavy obligation on the words. A mobility aid that is confidently wrong is
+          worse than no aid at all, because it has been trusted. One rule was written down at the
+          start of this project and every part of it was judged against that rule:
+        </p>
+        <blockquote>
+          A mobility aid must fail loudly, never optimistically.
+          <cite>&mdash; the design rule in README.md, the firmware and the gateway</cite>
+        </blockquote>
+        <p>
+          In practice that means: if a sensor has not initialised, the glasses say so rather than
+          reporting a clear path. If the camera cannot reach the gateway, the app says it could not
+          look. If a weather service returns a partial answer, the app reports nothing rather than
+          filling in a comfortable temperature. If a question cannot be answered honestly, the
+          answer says what it does not know.
+        </p>
+      </section>
+
+      <hr class="rule">
+
+      <!-- ============================================================== how -->
+      <section id="how">
+        <h2>Three layers, each able to fail alone</h2>
+        <p class="lede">
+          The layers are deliberately separate. Nothing about the fastest warning depends on the
+          slowest thing in the system, and nothing depends on the internet.
+        </p>
+
+        <div class="cards">
+          <article class="card">
+            <span class="num">Layer one &bull; on the glasses</span>
+            <h3>The reflex</h3>
+            <p>
+              Three VL53L0X laser time-of-flight sensors &mdash; left, centre, right &mdash; run in
+              continuous ranging mode at roughly 30 readings a second each. An ESP32 maps the
+              distance to a spoken warning and plays it through a small amplifier and speaker on
+              the frame.
+            </p>
+            <p>
+              No phone. No Wi-Fi. No cloud. If everything else is dead or out of battery, this
+              still tells the wearer to stop.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="num">Layer two &bull; in the pocket</span>
+            <h3>The companion</h3>
+            <p>
+              A native Android app, and a web app for iPhone and desktop. It listens for a wake
+              word, answers questions, remembers things the wearer tells it, and speaks in four
+              languages. The glasses talk to it over Bluetooth Low Energy &mdash; a direct link,
+              about ten metres, drawing almost no power.
+            </p>
+            <p>
+              The phone is where the voice lives. Earbuds stay connected to the phone as usual;
+              the glasses only send the distances they measured.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="num">Layer three &bull; on a Raspberry Pi</span>
+            <h3>The scene</h3>
+            <p>
+              An ESP32-CAM on the frame sends a picture to a Raspberry Pi carried in a bag or a
+              pocket. There, a YOLOv8-nano model describes what is in front &mdash; a door, a
+              chair, a person, an obstacle &mdash; and the phone speaks it.
+            </p>
+            <p>
+              This takes about 1.5 seconds per frame on a Pi. It is useful for asking
+              <em>what is in front of me?</em> It is far too slow to warn anyone about anything,
+              so it is never used for that.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <hr class="rule">
+
+      <!-- ============================================================== said -->
+      <section id="said">
+        <h2>Exactly what it says</h2>
+        <p class="lede">
+          Four distances, four sentences. These are the real clips stored on the glasses, not
+          examples written for this page.
+        </p>
+
+        <div class="said">
+          <div class="said-row r-stop">
+            <span class="dist">Under 25 cm</span>
+            <span class="words">&ldquo;Stop. Obstacle very close ahead.&rdquo;</span>
           </div>
-
-          <h1>
-            Voice-First Navigation Companion for <br>
-            <span class="grad-text">Blind &amp; Low-Vision Users.</span>
-          </h1>
-
-          <p class="lead">
-            BlindSight combines a network-free distance-sensor reflex on an ESP32 (&lt;25 cm stop protection), active ENC noise cancellation, multimodal vision on a Raspberry Pi (about 1.5 seconds per frame with YOLOv8-nano), and an accessible native Android companion. Engineered strictly on one rule: <strong>a mobility aid must fail loudly, never optimistically.</strong>
-          </p>
-
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="/app.html">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="18" height="18"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
-              <span>Open the Voice App</span>
-            </a>
-            <a class="btn btn-primary" href="/BlindSight.apk" download="BlindSight.apk" style="background: linear-gradient(135deg, #1E6FFF 0%, #00D2FF 100%); color: #ffffff; font-weight: 800; box-shadow: 0 4px 18px rgba(30,111,255,0.35);">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="18" height="18"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              <span>Download Android APK (<span class="bs-ver">latest</span>)</span>
-            </a>
-            <a class="btn btn-primary" href="#quickstart">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72c0 .8.87 1.3 1.56.9l11-6.86a1.05 1.05 0 0 0 0-1.8l-11-6.86A1.05 1.05 0 0 0 8 5.14z"></path></svg>
-              <span>Get Started in 3 Steps</span>
-            </a>
-            <a class="btn btn-glass" href="#workflow-setup">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
-              <span>Easy Setup Guide</span>
-            </a>
-            <a class="btn btn-glass" href="#voice-commands">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
-              <span>Voice Commands</span>
-            </a>
+          <div class="said-row r-steer">
+            <span class="dist">25 &ndash; 45 cm</span>
+            <span class="words">&ldquo;Obstacle ahead. Move left.&rdquo; or &ldquo;Obstacle ahead. Move right.&rdquo;</span>
           </div>
-
-          <div class="hero-stats">
-            <div class="stat-card">
-              <div class="stat-num">3 Tiers</div>
-              <div class="stat-label">Independent Safety Architecture</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-num">&lt;25 cm</div>
-              <div class="stat-label">Critical Ultrasonic Reflex Stop</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-num">4 Languages</div>
-              <div class="stat-label">Accessible Spoken Voice Synthesis</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-num">112 px</div>
-              <div class="stat-label">Accessible Giant Push-To-Talk Mic</div>
-            </div>
+          <div class="said-row r-care">
+            <span class="dist">45 &ndash; 100 cm</span>
+            <span class="words">&ldquo;Object ahead. Proceed carefully.&rdquo;</span>
+          </div>
+          <div class="said-row r-clear">
+            <span class="dist">Over 100 cm</span>
+            <span class="words">&ldquo;Path clear.&rdquo;</span>
           </div>
         </div>
 
-        <div>
-          <!-- Glassmorphic Architecture Highlights Card -->
-          <div class="glass-panel">
-            <h3 style="margin-top:0; margin-bottom:14px; font-size:1.25rem; color:var(--text-bright);">System Design Rules</h3>
-            <p style="font-size:0.92rem; color:var(--text-muted); margin-bottom:16px;">
-              Commodity electronics transform a user’s existing smartphone and compact wearables into a resilient guide.
-            </p>
+        <p style="color:var(--muted); font-size:0.95rem; margin-top:-8px;">
+          These are played by the speaker on the glasses, from clips stored in the ESP32&rsquo;s own
+          flash. The Android app hears the same distances over Bluetooth and can repeat them through
+          your earbuds.
+        </p>
 
-            <div class="glass-card" style="margin-bottom:12px; padding:16px;">
-              <div style="display:flex; align-items:center; gap:10px; margin-bottom:6px;">
-                <span class="tag tag-tier0">Tier 0 &bull; Reflex</span>
-                <strong style="font-size:0.92rem;">Network-Free ESP32 + DAC</strong>
-              </div>
-              <p style="font-size:0.86rem; color:var(--text-muted); margin:0;">
-                Three HC-SR04 sensors pulse continuously. Stops instantly under 25 cm; steers 25–45 cm over PCM5102 I2S DAC. Protection survives total Wi-Fi loss.
-              </p>
-            </div>
-
-            <div class="glass-card" style="margin-bottom:12px; padding:16px;">
-              <div style="display:flex; align-items:center; gap:10px; margin-bottom:6px;">
-                <span class="tag tag-tier1">Tier 1 &bull; Edge Gateway</span>
-                <strong style="font-size:0.92rem;">Python Speech &amp; Vision Hub</strong>
-              </div>
-              <p style="font-size:0.86rem; color:var(--text-muted); margin:0;">
-                Local service in <code>edge_server/</code> evaluates camera frames and voice queries in milliseconds with dynamic cloud fallbacks.
-              </p>
-            </div>
-
-            <div class="glass-card" style="padding:16px;">
-              <div style="display:flex; align-items:center; gap:10px; margin-bottom:6px;">
-                <span class="tag tag-tier2">Tier 2 &bull; Native Companion</span>
-                <strong style="font-size:0.92rem;">Android APK &amp; Web PWA</strong>
-              </div>
-              <p style="font-size:0.86rem; color:var(--text-muted); margin:0;">
-                Hands-free wake word ("hey BlindSight"), scene Q&amp;A, personal memory bank, and accessible high-contrast sensor display.
-              </p>
-            </div>
-          </div>
+        <div class="note">
+          <strong>A detail worth noticing.</strong> When the hazard is on the left, BlindSight says
+          <em>move right</em>. It names the direction to step into, never the side the obstacle is
+          on. That distinction was found the hard way: an earlier version chose the clip by
+          searching its own sentence for the words &ldquo;left&rdquo; and &ldquo;right&rdquo;, which
+          made it steer people <em>towards</em> a one-sided obstacle, and made the &ldquo;stop&rdquo;
+          warning unreachable. Choosing the warning now happens in one function, in one place, and
+          the test suite pins what it returns for every combination of the three sensors.
         </div>
-      </div>
-    </section>
+      </section>
 
-    <!-- =================================================================== Documentation Layout -->
-    <div class="docs-layout">
+      <hr class="rule">
 
-      <!-- Sticky Glass Table of Contents -->
-      <aside class="toc-sidebar">
-        <div class="toc-title">Documentation Index</div>
-        <nav class="toc-nav">
-          <a class="toc-link active" href="#overview">Overview &amp; Philosophy</a>
-          <a class="toc-link" href="#quickstart">Quickstart (3 Steps)</a>
-          <a class="toc-link" href="#android-app">Android APK Download</a>
-          <a class="toc-link" href="#architecture">3-Tier Safety System</a>
-          <a class="toc-link" href="#workflow-setup">Easy Setup Guide</a>
-          <a class="toc-link" href="#voice-commands">Voice Commands &amp; Memory</a>
-          <a class="toc-link" href="#faq">FAQ &amp; Limitations</a>
-        </nav>
-      </aside>
+      <!-- ============================================================= limits -->
+      <section id="limits">
+        <h2>What it cannot do</h2>
+        <p class="lede">
+          This is the part of the project we would most want a judge to read, because a mobility
+          aid that over-promises is a hazard. Everything below is true of the system as it stands.
+        </p>
 
-      <!-- Main Docs Content Stream -->
-      <div class="doc-content">
+        <ul class="limits">
+          <li class="lead-limit">
+            <strong>It does not replace a white cane.</strong> Three narrow laser beams, fixed to
+            a frame, see about a metre ahead in three directions. They cannot see a kerb, a pothole,
+            a step down, a pane of glass, or anything to the side. The cane remains the primary
+            aid; BlindSight is an addition to it.
+          </li>
+          <li>
+            <strong>It has not been tested by blind pedestrians.</strong> It has been built,
+            measured and used by its authors, and iterated on real Android, iPhone and Windows
+            devices. No trial with blind or low-vision walkers has been run yet, so no claim about
+            how well it serves them can honestly be made. That trial is the next piece of work.
+          </li>
+          <li>
+            <strong>Scene vision is slow and needs a second computer.</strong> About 1.5 seconds per
+            frame on a Raspberry Pi running YOLOv8-nano. It describes; it does not react. Without
+            the Pi, the phone can fall back to its own camera, and it says so out loud.
+          </li>
+          <li>
+            <strong>The lasers have limits of their own.</strong> A VL53L0X is rated to about two
+            metres and reaches roughly 1.2 m indoors. Dark, matte and soft surfaces absorb infrared
+            and shorten that. A timed-out reading is treated as &ldquo;nothing detected&rdquo;, which
+            is a guess in the safe direction, not a measurement.
+          </li>
+          <li>
+            <strong>It does not know its own battery.</strong> There is no fuel gauge on the glasses
+            and no battery characteristic over Bluetooth. Ask any part of the system and it will say
+            it cannot tell you. The Android app can read the <em>phone</em> battery, and does.
+          </li>
+          <li>
+            <strong>The microphone stays on while the app is open.</strong> That is how a wake word
+            works. Listening pauses while BlindSight speaks or records a request, and Android closes
+            the microphone once the app leaves the screen. The audio goes to Android&rsquo;s speech
+            service rather than staying on the device, which is a real limitation and not something
+            this page will dress up.
+          </li>
+          <li>
+            <strong>The automatic updater can be refused by Android.</strong> The continuous
+            integration builds the app with a debug signing key, while the update path expects a
+            release key. Android will reject that install. The app now compares the two signing
+            certificates before it asks anyone to install anything, and says out loud why it is
+            refusing, instead of letting a 23 MB download end in an unreadable system dialog.
+            Fixing the key mismatch itself is still open.
+          </li>
+          <li>
+            <strong>The web app cannot hear the glasses at all.</strong> Browsers on iPhone and
+            iPad cannot open a Bluetooth Low Energy connection, so the reflex exists only on the
+            glasses&rsquo; own speaker and in the Android app. The web app is a voice companion with a
+            camera: it describes scenes and answers questions. It also has no service worker, so it
+            needs a network, and a few basic answers still work when the assistant cannot be
+            reached.
+          </li>
+        </ul>
+      </section>
 
-        <!-- ================================================================= 1. Philosophy -->
-        <section class="doc-section" id="philosophy">
-          <h2>Core Philosophy: Fail Loudly, Never Optimistically <a class="anchor" href="#philosophy">#</a></h2>
-          <p>
-            Blind and low-vision pedestrians face hazards from low wires, drop-offs, and quiet electric vehicles. Traditional electronic aids cost thousands of dollars, while smartphone apps frequently freeze silently or hallucinate descriptions.
-          </p>
+      <hr class="rule">
 
-          <div class="callout safety">
-            <strong>The Core Tenet:</strong> A mobility aid must fail loudly, never optimistically. Every tier reports its exact live condition. No endpoint ever synthesizes placeholder data, serves a cached expired JPEG, or pretends an offline service is healthy. A missing neural model, dead sensor, or lost network generates an immediate, honest spoken alert.
-          </div>
+      <!-- ============================================================== specs -->
+      <section id="specs">
+        <h2>Specifications</h2>
+        <p class="lede">
+          Commodity parts, so that anyone can build one. Every figure here is quoted from the
+          firmware, the app or the wiring documents in the repository.
+        </p>
 
-          <div class="glass-card" style="margin-top:20px;">
-            <h4 style="color:var(--text-bright); margin-bottom:10px;">Three Golden Engineering Constraints:</h4>
-            <ul>
-              <li><strong>Zero-cloud collision reflex:</strong> If cloud servers go down or cellular signal drops, the stop and steer reflex keeps working on the hardware alone &mdash; no cloud, no network, no phone.</li>
-              <li><strong>No silent failures:</strong> If an audio buffer underflows or a sensor drops, the watchdog trips and announces the failure state.</li>
-              <li><strong>Accessible by design:</strong> high-contrast palette (#f59e0b amber on #05070c measures about 9:1, above the WCAG AAA 7:1 threshold), touch targets &ge;56px (primary orb button 215px), single assertive screen-reader live region.</li>
-            </ul>
-          </div>
-        </section>
+        <table class="specs">
+          <caption>Measured and built values, not targets</caption>
+          <tbody>
+            <tr><th scope="row">Distance sensing</th><td>3&times; VL53L0X laser time-of-flight, one I2C bus at 400 kHz, addresses 0x30/0x31/0x32 selected by XSHUT pins. 33 ms timing budget per sensor, about 30 readings a second each.</td></tr>
+            <tr><th scope="row">Reflex bands</th><td>Under 25 cm stop &bull; 25&ndash;45 cm steer &bull; 45&ndash;100 cm proceed carefully &bull; over 100 cm clear.</td></tr>
+            <tr><th scope="row">Audio on the frame</th><td>PCM5102 I2S digital-to-analogue converter driving a small speaker. Six pre-recorded clips held in the ESP32&rsquo;s own flash, so no network is involved.</td></tr>
+            <tr><th scope="row">Camera</th><td>An ESP32-CAM at QVGA, JPEG quality 14, sent over ESP-NOW in 220-byte packets — at most 300 of them, 66 KB of frame — each carrying a magic number and a 16-bit checksum. A frame that stops arriving is abandoned after three seconds.</td></tr>
+            <tr><th scope="row">Scene vision</th><td>Raspberry Pi gateway, Flask, YOLOv8-nano in ONNX. About 1.5 seconds per frame. Upload ceiling 12 MB.</td></tr>
+            <tr><th scope="row">Links</th><td>Bluetooth Low Energy, Nordic UART service, MTU 517, about 10 metres indoors. ESP-NOW between the camera and the glasses. Wi-Fi only for photos and voice, never for the reflex.</td></tr>
+            <tr><th scope="row">Weight</th><td>Glasses 60&ndash;80 g. The two-shell design puts 31&ndash;42 g on the head and 65&ndash;85 g in a pendant at the neck, on a magnetic breakaway lanyard that releases if it is caught.</td></tr>
+            <tr><th scope="row">Power</th><td>5 V at 2 A from any USB power bank. 1000 &micro;F on the entry rail, 470 &micro;F on the camera.</td></tr>
+            <tr><th scope="row">Phone</th><td>Android 8.0 to 16 (minSdk 26, targetSdk 36). iPhone, iPad and desktop through the web app.</td></tr>
+            <tr><th scope="row">Languages</th><td>English, Hindi, Punjabi and Bengali. The same four are locked in the Android app and the web app; no others are advertised.</td></tr>
+            <tr><th scope="row">Setup</th><td>Hold the frame&rsquo;s button for three seconds and it opens its own Wi-Fi network, <code>BlindSight-Setup</code>, with a captive portal. The phone loses internet while it is connected, and the dialog says so. The portal closes itself after 180 seconds.</td></tr>
+            <tr><th scope="row">Licence</th><td>MIT. Firmware, gateway, Android app, web app, wiring diagrams and build pipeline are all in one public repository.</td></tr>
+          </tbody>
+        </table>
+      </section>
 
-        <!-- ================================================================= 2. Quickstart -->
-        <section class="doc-section" id="quickstart">
-          <h2>Quickstart Guide <a class="anchor" href="#quickstart">#</a></h2>
-          <p>
-            Deploy the BlindSight gateway in three simple steps across Windows or Linux environments:
-          </p>
+      <hr class="rule">
 
-          <div class="tabs-wrap" data-tabs>
-            <div class="tab-nav">
-              <button class="tab-btn active" data-tab="tab-win">Windows 10/11</button>
-              <button class="tab-btn" data-tab="tab-linux">Linux &amp; Raspberry Pi</button>
-              <button class="tab-btn" data-tab="tab-android">Android Sideloading</button>
-            </div>
+      <!-- ============================================================= makers -->
+      <section id="makers">
+        <h2>Who made it</h2>
+        <p class="lede">
+          Two students in Class 9, at DAV Public School, East of Loni Road, working under the
+          sub-theme &ldquo;Artificial Intelligence for Better Life&rdquo;.
+        </p>
 
-            <!-- Windows Tab -->
-            <div class="tab-panel active" id="tab-win">
-              <p>Clone the repository and run the local edge server:</p>
-              <pre data-lang="bash" data-name="Windows Command Prompt">git clone https://github.com/devrift/blindsight.git
-cd blindsight
-python edge_server/server.py</pre>
-              <p>The edge gateway starts on port 5000 and serves speech, vision, and navigation telemetry.</p>
-            </div>
+        <div class="makers">
+          <article class="maker">
+            <p class="name">Aagastaya Verma</p>
+            <p class="role">Class 9 &bull; co-author</p>
+            <p>Firmware, the distance reflex, the Android companion and the audit that removed
+               every claim from this project that the code could not prove.</p>
+          </article>
+          <article class="maker">
+            <p class="name">Lavyansh Verma</p>
+            <p class="role">Class 9 &bull; co-author</p>
+            <p>The Raspberry Pi gateway, scene vision, the web app and the voice pipeline.</p>
+          </article>
+        </div>
 
-            <!-- Linux Tab -->
-            <div class="tab-panel" id="tab-linux">
-              <p>On any Linux distribution or SBC:</p>
-              <pre data-lang="bash" data-name="Terminal">git clone https://github.com/devrift/blindsight.git
-cd blindsight
-pip install -r edge_server/requirements.txt
-python edge_server/server.py</pre>
-            </div>
+        <p style="color:var(--muted); font-size:0.97rem;">
+          Mentored by <strong style="color:var(--text);">Rumpa Dutt</strong>. Everything described on
+          this page is in the public repository, including the continuous integration that builds
+          the Android app on every push and the 115 automated checks that keep the spoken answers
+          honest. Where a number on this page came from a measurement, the measurement is in the
+          code; where it came from a datasheet, that is what it is.
+        </p>
+      </section>
 
-            <!-- Android Tab -->
-            <div class="tab-panel" id="tab-android">
-              <p>Download the pre-compiled native APK directly onto your phone, allow installation from Unknown Sources, and open BlindSight to navigate.</p>
-            </div>
-          </div>
-        </section>
-
-        <!-- ================================================================= 3. Android APK -->
-        <section class="doc-section" id="android-app">
-          <div class="glass-card" style="padding: 24px; border: 2px solid var(--accent); margin-bottom: 24px; background: linear-gradient(145deg, rgba(15,23,42,0.95), rgba(11,17,32,0.95)); border-radius: 16px;">
-            <div style="display:flex; flex-wrap:wrap; gap: 24px; align-items: center; justify-content: space-between;">
-              <div style="flex: 1; min-width: 280px;">
-                <div style="display:inline-block; font-size: 0.8rem; font-weight: 700; color: #34d399; background: rgba(52,211,153,0.15); padding: 4px 10px; border-radius: 20px; margin-bottom: 8px;">
-                  ● Ready for Android 8.0+ (Oreo &ndash; 16)
-                </div>
-                <h3 style="margin: 0 0 8px 0; color: var(--text-bright); font-size: 1.5rem;">Download BlindSight APK</h3>
-                <p style="margin: 0 0 16px 0; color: var(--text-dim); font-size: 0.95rem; line-height: 1.5;">
-                  Get the official native Android build with autonomous voice companion, distance-sensor reflex alerts, and multimodal camera vision.
-                </p>
-                <div style="display:flex; flex-wrap:wrap; gap: 12px; align-items:center;">
-                  <a class="btn btn-primary" href="/BlindSight.apk" download="BlindSight.apk" style="background: linear-gradient(135deg, #1E6FFF 0%, #00D2FF 100%); color: #ffffff; font-weight: 800; padding: 14px 28px; font-size: 1.05rem; display: inline-flex; align-items: center; gap: 10px; border-radius: 12px; text-decoration: none; box-shadow: 0 6px 20px rgba(30,111,255,0.35);">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="20" height="20"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                    <span>Download APK <span class="bs-ver">latest</span> (<span class="bs-size">about 23 MB</span>)</span>
-                  </a>
-                  <span style="font-size: 0.85rem; color: var(--text-dim);"><span class="bs-build">Latest CI build</span> &bull; Android 8.0 &ndash; 16</span>
-                </div>
-              </div>
-
-              <div style="text-align: center; background: #ffffff; padding: 12px; border-radius: 14px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);">
-                <img src="/assets/img/apk-qr.png" alt="Scan QR code to install APK on your phone" width="160" height="160" style="display:block; border-radius: 6px;" />
-                <span style="display: block; font-size: 0.75rem; color: #334155; font-weight: 700; margin-top: 6px;">Scan with Phone Camera</span>
-              </div>
-            </div>
-          </div>
-
-          <h2>Android Companion Features <a class="anchor" href="#android-app">#</a></h2>
-          <div class="glass-panel" style="margin-bottom:20px;">
-            <h4 style="color:var(--text-bright); margin-bottom:12px;">Key Advantages of the Native Companion:</h4>
-            <ul>
-              <li><strong>Default Digital Assistant:</strong> Set BlindSight as your Android default voice assistant in system settings for instant home-button &amp; gesture activation.</li>
-              <li><strong>Safe Whole-Phone Control:</strong> Set alarms, countdown timers, calendar reminders, place phone calls, and launch apps hands-free.</li>
-              <li><strong>Giant Accessible Push-to-Talk:</strong> High-visibility tactile microphone surface with confirmation haptics.</li>
-              <li><strong>Wake Word &amp; Hands-Free:</strong> Continuous background listener responds to <em>"BlindSight"</em> or <em>"hey BlindSight"</em>.</li>
-              <li><strong>Multimodal Scene Camera:</strong> Instant spoken descriptions of obstacles, doors, and pathways.</li>
-              <li><strong>Offline Personal Memory Bank:</strong> Securely remembers names, locations, and personal items offline.</li>
-            </ul>
-          </div>
-        </section>
-
-        <!-- ================================================================= 4. Architecture -->
-        <section class="doc-section" id="architecture">
-          <h2>Three-Tier Safety Architecture <a class="anchor" href="#architecture">#</a></h2>
-          <p>
-            The system partitions responsibilities so that critical obstacle detection never depends on internet access:
-          </p>
-
-          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-top: 20px;">
-            <!-- Tier 0 -->
-            <div class="glass-card">
-              <span class="tag tag-tier0" style="margin-bottom:8px; display:inline-block;">Tier 0 &bull; Critical Reflex</span>
-              <h3 style="color:var(--text-bright); margin-top:0;">ESP32 Hardware</h3>
-              <p style="font-size:0.9rem; color:var(--text-muted);">
-                3x distance sensors scanning Left, Center and Right: VL53L0X laser time-of-flight on the glasses build, HC-SR04 ultrasonic on the earlier cane-era board. Direct hardware audio reflexes via PCM5102 I2S DAC.
-              </p>
-            </div>
-
-            <!-- Tier 1 -->
-            <div class="glass-card">
-              <span class="tag tag-tier1" style="margin-bottom:8px; display:inline-block;">Tier 1 &bull; Edge Gateway</span>
-              <h3 style="color:var(--text-bright); margin-top:0;">Local Intelligence Hub</h3>
-              <p style="font-size:0.9rem; color:var(--text-muted);">
-                Python Flask service handling speech-to-text, camera frame analysis, and contextual dialogue with instant local earcons.
-              </p>
-            </div>
-
-            <!-- Tier 2 -->
-            <div class="glass-card">
-              <span class="tag tag-tier2" style="margin-bottom:8px; display:inline-block;">Tier 2 &bull; Companion Shell</span>
-              <h3 style="color:var(--text-bright); margin-top:0;">Android App (<span class="bs-ver">latest</span>)</h3>
-              <p style="font-size:0.9rem; color:var(--text-muted);">
-                Autonomous voice companion with multi-mic ENC noise cancellation, real-time multimodal vision, and offline distance-sensor reflex protection.
-              </p>
-            </div>
-          </div>
-
-          <!-- Ultrasonic Thresholds -->
-          <h3 style="margin-top: 30px; margin-bottom: 12px; color: var(--text-bright);">Ultrasonic Reflex Thresholds</h3>
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px;">
-            <div class="glass-card" style="border-left: 4px solid #f43f5e;">
-              <strong style="color: #f43f5e; font-size: 1.1rem; display: block;">&lt; 25 cm</strong>
-              <span style="font-size: 0.85rem; color: var(--text-muted);">Critical Stop Alert (<code>stop.wav</code>)</span>
-            </div>
-            <div class="glass-card" style="border-left: 4px solid #f59e0b;">
-              <strong style="color: #f59e0b; font-size: 1.1rem; display: block;">25 – 45 cm</strong>
-              <span style="font-size: 0.85rem; color: var(--text-muted);">Steering Direction (<code>left.wav</code> / <code>right.wav</code>)</span>
-            </div>
-            <div class="glass-card" style="border-left: 4px solid #38bdf8;">
-              <strong style="color: #38bdf8; font-size: 1.1rem; display: block;">&lt; 100 cm</strong>
-              <span style="font-size: 0.85rem; color: var(--text-muted);">Caution Guidance (<code>careful.wav</code>)</span>
-            </div>
-            <div class="glass-card" style="border-left: 4px solid #10b981;">
-              <strong style="color: #10b981; font-size: 1.1rem; display: block;">&ge; 100 cm</strong>
-              <span style="font-size: 0.85rem; color: var(--text-muted);">Path Clear Confirmation (<code>clear.wav</code>)</span>
-            </div>
-          </div>
-        </section>
-
-        <!-- ================================================================= 5. Easy Setup Guide -->
-        <section class="doc-section" id="workflow-setup">
-          <h2>Easy Setup Guide &bull; Connect in 4 Simple Steps <a class="anchor" href="#workflow-setup">#</a></h2>
-          <p>
-            You do not need any coding or technical knowledge to get started with BlindSight. Everything connects automatically:
-          </p>
-
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin: 20px 0;">
-            <div class="glass-card" style="padding: 20px; border-radius: 18px;">
-              <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-                <span class="tag tag-tier0" style="font-weight: 800; font-size: 0.85rem;">Step 1</span>
-                <strong style="color: var(--text-bright); font-size: 1.05rem;">Install the App</strong>
-              </div>
-              <p style="font-size: 0.9rem; color: var(--text-muted); line-height: 1.5; margin: 0;">
-                Download <code>BlindSight.apk</code> directly to your Android phone from this page or by scanning the QR code with your camera.
-              </p>
-            </div>
-
-            <div class="glass-card" style="padding: 20px; border-radius: 18px;">
-              <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-                <span class="tag tag-tier1" style="font-weight: 800; font-size: 0.85rem;">Step 2</span>
-                <strong style="color: var(--text-bright); font-size: 1.05rem;">Allow Permissions</strong>
-              </div>
-              <p style="font-size: 0.9rem; color: var(--text-muted); line-height: 1.5; margin: 0;">
-                Open BlindSight and grant Microphone and Camera permissions. Tap Settings and allow "Install unknown apps" so the app updates seamlessly in the future.
-              </p>
-            </div>
-
-            <div class="glass-card" style="padding: 20px; border-radius: 18px;">
-              <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-                <span class="tag tag-tier2" style="font-weight: 800; font-size: 0.85rem;">Step 3</span>
-                <strong style="color: var(--text-bright); font-size: 1.05rem;">Say "Hey Assistant"</strong>
-              </div>
-              <p style="font-size: 0.9rem; color: var(--text-muted); line-height: 1.5; margin: 0;">
-                Speak naturally anytime hands-free. Say <em>"Hey Assistant"</em> or <em>"Hey BlindSight"</em> to ask questions, check time, or inspect what is ahead.
-              </p>
-            </div>
-
-            <div class="glass-card" style="padding: 20px; border-radius: 18px;">
-              <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-                <span class="tag tag-tier0" style="font-weight: 800; font-size: 0.85rem;">Step 4</span>
-                <strong style="color: var(--text-bright); font-size: 1.05rem;">Use Tactile Gestures</strong>
-              </div>
-              <p style="font-size: 0.9rem; color: var(--text-muted); line-height: 1.5; margin: 0;">
-                Tap once to talk, tap twice to describe your surroundings, or tap three times to read text. All gestures can be customized in the in-app Settings.
-              </p>
-            </div>
-          </div>
-
-          <div class="callout callout-info" style="margin-top: 20px;">
-            <div style="font-weight: 700; color: var(--text-bright); margin-bottom: 6px;">Zero Configuration Required</div>
-            <p style="font-size: 0.88rem; color: var(--text-muted); margin: 0;">
-              BlindSight works immediately out of the box using your phone camera and on-device intelligence. No gateway IP setup, complex wiring, or terminal commands are necessary.
-            </p>
-          </div>
-        </section>
-
-        <!-- ================================================================= 6. Voice Commands -->
-        <section class="doc-section" id="voice-commands">
-          <h2>Voice Commands &amp; Memory Bank <a class="anchor" href="#voice-commands">#</a></h2>
-          <p>
-            BlindSight operates fully through natural spoken commands:
-          </p>
-
-          <div class="table-wrap">
-            <table class="api-table">
-              <thead>
-                <tr>
-                  <th>Intent</th>
-                  <th>Example Voice Command</th>
-                  <th>Response Behavior</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td><strong>Wake Word</strong></td>
-                  <td><em>"hey BlindSight"</em> / <em>"ok BlindSight"</em></td>
-                  <td>Plays wake chime and begins listening hands-free</td>
-                </tr>
-                <tr>
-                  <td><strong>Multimodal Vision</strong></td>
-                  <td><em>"describe"</em> / <em>"what is around me"</em></td>
-                  <td>Captures camera frame and speaks situational description</td>
-                </tr>
-                <tr>
-                  <td><strong>Store Fact</strong></td>
-                  <td><em>"remember that my keys are on the desk"</em></td>
-                  <td>Saves fact to persistent on-device memory bank</td>
-                </tr>
-                <tr>
-                  <td><strong>Recall Memory</strong></td>
-                  <td><em>"what do you remember?"</em> / <em>"where are my keys"</em></td>
-                  <td>Queries memory bank and recites saved facts</td>
-                </tr>
-                <tr>
-                  <td><strong>Forget Fact</strong></td>
-                  <td><em>"forget my keys"</em> / <em>"forget everything"</em></td>
-                  <td>Removes specific fact or clears memory bank</td>
-                </tr>
-                <tr>
-                  <td><strong>Language Switch</strong></td>
-                  <td><em>"language hindi"</em> / <em>"switch to spanish"</em></td>
-                  <td>Instantly switches speech synthesis and recognition</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <!-- ================================================================= 7. FAQ & Limitations -->
-        <section class="doc-section" id="faq">
-          <h2>Limitations &amp; Safety Notes <a class="anchor" href="#faq">#</a></h2>
-          <p>
-            In alignment with the principle of failing loudly:
-          </p>
-
-          <div class="callout safety">
-            <ul>
-              <li><strong>Glasses-first mobility:</strong> BlindSight is worn like ordinary glasses and needs nothing in the hand: a laser distance-sensor reflex (&lt;25 cm stop protection) paired with camera vision that perceives head-height hazards, stairs, doors and path clearance. It is an electronic alternative to a white cane, not an accessory to one.</li>
-              <li><strong>Ultrasonic Material Factors:</strong> Extremely soft acoustic-absorbing fabrics (e.g. heavy wool coats) can soften 40 kHz echoes.</li>
-              <li><strong>Autonomous Reflex:</strong> The alerts are generated on the ESP32 itself with no network at all, so they still warn you if the phone battery or the Wi-Fi dies.</li>
-            </ul>
-          </div>
-        </section>
-
-      </div>
     </div>
   </main>
 
-  <!-- =================================================================== Back to Top Button -->
-  <button class="back-to-top" id="back-to-top" aria-label="Back to top">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="18 15 12 9 6 15"></polyline></svg>
-  </button>
-
-  <!-- =================================================================== Command Palette Search Modal -->
-  <div class="modal-backdrop" id="search-modal" aria-hidden="true">
-    <div class="search-modal">
-      <div class="modal-search-box">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-        <input type="text" class="modal-input" id="modal-search-input" placeholder="Search BlindSight documentation, commands, pins, APIs...">
-        <span class="modal-esc">ESC</span>
-      </div>
-      <div class="modal-results" id="modal-results">
-        <!-- Results injected dynamically via main.js -->
-      </div>
-    </div>
-  </div>
-
-  <!-- =================================================================== Footer -->
-  <footer class="footer">
-    <div class="wrap">
-      <div class="footer-grid">
-        <div>
-          <div class="footer-brand">
-            <img src="/assets/img/icon.svg" alt="BlindSight" width="28" height="28" style="border-radius:6px;">
-            <span>BlindSight Companion</span>
-          </div>
-          <p style="font-size:0.92rem; color:var(--text-muted); max-width:38ch; margin-bottom:14px;">
-            A voice-first, three-tier navigation and awareness companion for blind and low-vision pedestrians.
-          </p>
-          <div style="font-family:var(--font-mono); font-size:12px; color:var(--text-faint);">
-            MIT Licensed &bull; Open Source Mobility Aid
-          </div>
-        </div>
-
-        <div class="footer-col">
-          <h4>Navigation</h4>
-          <ul>
-            <li><a href="#overview">Overview</a></li>
-            <li><a href="#quickstart">Quickstart Guide</a></li>
-            <li><a href="#architecture">3-Tier Safety</a></li>
-            <li><a href="#voice-commands">Voice Commands</a></li>
-          </ul>
-        </div>
-
-        <div class="footer-col">
-          <h4>Documentation</h4>
-          <ul>
-            <li><a href="#workflow-setup">Easy Setup Guide</a></li>
-            <li><a href="#android-app">Android APK</a></li>
-            <li><a href="https://github.com/devrift/blindsight" target="_blank" rel="noopener">GitHub Project</a></li>
-          </ul>
-        </div>
-
-        <div class="footer-col">
-          <h4>Repository</h4>
-          <ul>
-            <li><a href="https://github.com/devrift/blindsight" target="_blank" rel="noopener">GitHub Project</a></li>
-            <li><a href="/BlindSight.apk" download="BlindSight.apk">Download APK (<span class="bs-ver">latest</span>)</a></li>
-            <li><a href="https://github.com/devrift/blindsight/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="footer-bottom">
-        <div>BlindSight Project &bull; Built by Aagastaya Verma &amp; Lavyansh Verma &bull; Glassmorphic Aesthetics.</div>
-        <div>"A mobility aid must fail loudly, never optimistically."</div>
-      </div>
+  <footer>
+    <div class="wrap foot-row">
+      <div>BlindSight &bull; Aagastaya Verma &amp; Lavyansh Verma &bull; MIT licence</div>
+      <nav class="foot-links" aria-label="More">
+        <a href="/app.html">Open the app</a>
+        <a href="/technical.html">Technical reference</a>
+        <a href="https://github.com/devrift/BlindSight" rel="noopener">Source</a>
+      </nav>
     </div>
   </footer>
-
-  <!-- Scripts -->
-  <script src="/assets/js/highlight.js"></script>
-  <script src="/assets/js/main.js"></script>
-    <script>
-      // Fill the real build version, size and number from version.json so this
-      // page can never advertise a stale release. If the fetch fails the honest
-      // word "latest" stays on screen instead of a wrong version number.
-      (function () {
-        fetch('/version.json', { cache: 'no-store' })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (v) {
-            if (!v) return;
-            var set = function (sel, text) {
-              if (!text) return;
-              document.querySelectorAll(sel).forEach(function (el) { el.textContent = text; });
-            };
-            set('.bs-ver', v.versionName);
-            set('.bs-build', v.versionCode ? 'Build ' + v.versionCode : '');
-            if (v.apkBytes) set('.bs-size', (v.apkBytes / 1048576).toFixed(1) + ' MB');
-          })
-          .catch(function () { /* offline: static fallback text stays */ });
-      })();
-    </script>
 </body>
 </html>

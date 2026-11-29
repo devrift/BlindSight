@@ -612,7 +612,21 @@ class JarvisVoiceAssistant:
         if any(k in norm for k in ["stop", "pause", "be quiet", "silence", "ruk jao", "chup"]):
             return "Stopping." if lang == "en" else "रुक गया।"
         if any(k in norm for k in ["battery", "battery status"]):
-            return "Smart glasses battery is at 88 percent. Normal operation."
+            # Nothing in this system measures the glasses battery: there is no
+            # fuel gauge in the firmware and no battery characteristic over BLE,
+            # so the gateway cannot know it. This used to answer with a fixed,
+            # confident percentage - and it was the only reply in this block with
+            # no Hindi version.
+            return (
+                "I cannot read the glasses battery from here. Nothing in the "
+                "glasses measures it, so any number I gave you would be a guess. "
+                "The Android app can tell you your phone battery."
+                if lang == "en" else
+                "\u092e\u0948\u0902 \u092f\u0939\u093e\u0901 \u0938\u0947 \u091a\u0936\u094d\u092e\u0947 \u0915\u0940 \u092c\u0948\u091f\u0930\u0940 \u0928\u0939\u0940\u0902 \u092a\u0922\u093c \u0938\u0915\u0924\u093e\u0964 "
+                "\u091a\u0936\u094d\u092e\u0947 \u092e\u0947\u0902 \u092c\u0948\u091f\u0930\u0940 \u092e\u093e\u092a\u0928\u0947 \u0915\u093e \u0915\u094b\u0908 \u0924\u0930\u0940\u0915\u093e \u0928\u0939\u0940\u0902 \u0939\u0948, "
+                "\u0907\u0938\u0932\u093f\u090f \u0915\u094b\u0908 \u092d\u0940 \u0905\u0902\u0915 \u0905\u0928\u0941\u092e\u093e\u0928 \u0939\u0940 \u0939\u094b\u0917\u093e\u0964 "
+                "\u090f\u0902\u0921\u094d\u0930\u0949\u092f\u0921 \u0910\u092a \u0906\u092a\u0915\u0947 \u092b\u093c\u094b\u0928 \u0915\u0940 \u092c\u0948\u091f\u0930\u0940 \u092c\u0924\u093e \u0938\u0915\u0924\u093e \u0939\u0948\u0964"
+            )
         if any(k in norm for k in ["time", "current time", "samay", "kitne baje"]):
             return f"The current time is {time.strftime('%I:%M %p')}." if lang == "en" else f"अभी समय {time.strftime('%I:%M %p')} हुआ है।"
         if any(k in norm for k in ["date", "today date", "day", "tarikh", "aaj konsa din"]):

@@ -574,10 +574,13 @@ class CompanionRepository(private val context: Context) {
             if (pct >= 0) {
                 "Battery is at $pct percent $chargingStr."
             } else {
-                "Battery level is at 88 percent. Normal operation."
+                // The real level is read above; when the system will not give it,
+                // say so. This branch used to report a fixed, confident percentage
+                // that no code had measured.
+                "I could not read the battery level."
             }
         } catch (e: Exception) {
-            "Battery status check: normal operation."
+            "I could not read the battery level."
         }
     }
 

@@ -226,9 +226,11 @@ export class CompanionStateService {
     // 7. Battery Level Check
     const batteryTriggers = ['battery', 'battery status', 'battery level', 'how much battery', 'check battery', 'what is my battery'];
     if (batteryTriggers.includes(cleaned)) {
+      // A second offline brain, and nothing calls it - but the invented number
+      // lived here too, so it is corrected rather than left in the bundle.
       const reply = currentLang === 'hi'
-        ? 'बैटरी लगभग 88 प्रतिशत है और सामान्य रूप से काम कर रही है।'
-        : 'Battery is at 88 percent and operating normally.';
+        ? 'मैं यहाँ से बैटरी नहीं पढ़ सकता। एंड्रॉयड ऐप अपने फ़ोन की असली बैटरी बताता है।'
+        : 'I cannot read a battery from here. In the Android app I can tell you your phone battery; on the web I cannot see either your phone or your glasses.';
       return { isLocal: true, reply };
     }
 
@@ -244,9 +246,11 @@ export class CompanionStateService {
 
     // 9. Navigation advice
     if (['can i walk', 'is it safe', 'guide me', 'navigation tips', 'how do i walk', 'is path clear'].includes(cleaned)) {
+      // Asserting a monitored path is a safety claim this code cannot make, and
+      // the range quoted was never measured. Conditional, like the offline brain.
       const reply = currentLang === 'hi'
-        ? 'आगे का रास्ता सुगम प्रतीत होता है। आपके चश्मे के संवेदक किसी भी बाधा के आने पर तुरंत सूचित करेंगे।'
-        : 'Path ahead is actively monitored. Your smart glasses reflex sensors will alert you if an obstacle is within 2 meters.';
+        ? 'यदि आपका चश्मा पहना हुआ है और चार्ज है, तो वह लगभग एक मीटर आगे तक बाधा मापता है और बोलकर चेतावनी देता है। मैं पुष्टि नहीं कर सकता कि आपका चश्मा जुड़ा हुआ है, इसलिए अपनी छड़ी पास रखिए।'
+        : 'If your glasses are on and charged, they measure about a metre ahead and warn you out loud. I cannot confirm your glasses are connected, so keep your cane with you.';
       return { isLocal: true, reply };
     }
 

@@ -36,16 +36,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-enum class AppTab(val title: String) {
-    COMPANION("Voice"),
-    RADAR("Obstacles"),
-    VISION("Camera"),
-    MEMORIES("Memory")
-}
-
 data class UiState(
     val appState: AppState = AppState.IDLE,
-    val selectedTab: AppTab = AppTab.COMPANION,
     val language: SupportedLanguage = SupportedLanguage.ENGLISH,
     val statusText: String = "BlindSight active. Tap lower glass to speak.",
     val heardText: String = "",
@@ -237,21 +229,6 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         speak(msg)
     }
 
-    fun selectTab(tab: AppTab) {
-        _uiState.value = _uiState.value.copy(selectedTab = tab)
-        hapticHelper.vibrateTap()
-        ttsHelper?.playEarcon(TtsHelper.EarconType.TICK)
-        val tabDescription = when (tab) {
-            AppTab.COMPANION -> "Switched to Voice Companion tab."
-            AppTab.RADAR -> "Switched to Obstacle Radar tab. Ultrasonic reflex sensors active."
-            AppTab.VISION -> {
-                refreshLatestHardwareFrame()
-                "Switched to Camera Vision tab."
-            }
-            AppTab.MEMORIES -> "Switched to Memory Bank tab."
-        }
-        speak(tabDescription)
-    }
 
     fun getGatewayUrl(): String = repository.getGatewayUrl()
 
@@ -733,12 +710,16 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        // 2. Vision / Camera query check: If user asks what they are looking at, what's in front, what they're holding,
-        // whether it's safe to walk, or if they are currently on the Vision / Camera tab:
+        // 2. Vision / Camera query check: if the user asks what they are looking
+        // at, what is in front, what they are holding, or whether it is safe to walk:
         val isVisualQuery = Regex(
             "\\b(describe|look|see|holding|in front|ahead|around|what is this|what's this|what are these|what is that|what's that|read|sign|color|colour|door|obstacle|camera|view|walk|safe|clear|path|guide|सामने|आगे|देखो|दिख|पढ़ो|पहचानो|क्या है|रास्ता|चलूं|सुरक्षित)\\b",
             RegexOption.IGNORE_CASE
-        ).containsMatchIn(low) || (_uiState.value.selectedTab == AppTab.VISION)
+        ).containsMatchIn(low)
+        // This also used to test whether a Camera tab was selected. Nothing ever
+        // set a tab - the switcher had no callers and no UI read the value - so
+        // that clause could never be true. The tab system is gone rather than
+        // left announcing screens that do not exist.
 
         if (isVisualQuery) {
             describeScene(customPrompt = prompt)
