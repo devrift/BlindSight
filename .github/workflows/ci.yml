@@ -33,6 +33,18 @@ jobs:
           python -m pip install --upgrade pip ruff
           ruff check tools/
 
+      # Two real API keys were committed to this repository, each stored
+      # backwards and reversed at runtime, and each shipped inside every APK the
+      # pipeline published. The repository's own secret regex cannot see that
+      # form: reversing a key moves its vendor prefix to the end of the string.
+      # This checks the plain, reversed, base64 and hex rendering of every line,
+      # flags any long literal with .reversed() applied to it, and self-tests its
+      # own detections first so a scanner that stops detecting is itself a
+      # failure. Deleting a line does not remove a secret from Git history, so
+      # the message tells the reader to revoke it.
+      - name: Committed secrets
+        run: python tools/check_secrets.py
+
       # Kotlin only compiles in the `apk` job, which needs about three minutes of
       # Gradle. An unterminated string literal (a TalkBack message that lost its
       # closing quote) is a one-second check, so it fails here instead of there.

@@ -154,6 +154,22 @@ pip install -r edge_server/requirements.txt
 python edge_server/server.py # Starts Flask gateway on 0.0.0.0:5000
 ```
 
+The gateway is the only component that should hold a model API key. Put it in an
+untracked `.env` beside `edge_server/server.py`:
+
+```bash
+GROQ_API_KEY=gsk_your_own_key   # enables /api/llm and /api/transcribe
+GEMINI_API_KEY=your_own_key     # enables gateway-side scene vision
+```
+
+The phone carries no key. When it has none in its settings it asks the gateway on
+`/api/llm`, so a published APK contains no credential to extract; without a
+reachable gateway, chat falls back to the offline answers and scene vision says
+plainly that it cannot look. `/health` reports `groq_proxy_active` so a caller can
+see whether the gateway can answer for it. `tools/check_secrets.py` runs in CI and
+fails the build on a committed key, including one hidden by `.reversed()`, base64
+or hex - two real keys were once shipped that way.
+
 ### Autonomous Verification & Benchmark Suite
 ```bash
 python run_continuous_debug_and_train.py  # Synthetic-frame vision timing + gateway endpoint checks

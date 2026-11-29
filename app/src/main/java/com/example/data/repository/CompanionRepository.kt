@@ -72,23 +72,33 @@ class CompanionRepository(private val context: Context) {
         loadHistory()
     }
 
+    // The secrets Gradle plugin inlines .env values raw into BuildConfig.java, so
+    // an empty value does not even compile. Every key therefore carries a
+    // placeholder in .env.example, and a placeholder must never be mistaken for a
+    // credential: before this, getGeminiApiKey() could hand a caller the literal
+    // string "default" and the app would send it as a Bearer token.
+    private fun buildConfigKey(name: String): String {
+        val raw = try {
+            val field = Class.forName("com.example.BuildConfig").getField(name)
+            (field.get(null) as? String) ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+        val value = raw.trim()
+        val placeholders = setOf("", "none", "default", "\"\"", "\"\"\"\"")
+        return if (value.lowercase() in placeholders) "" else value
+    }
+
     // --- Gemini API Key Access ---
     fun getGeminiApiKey(): String {
         val saved = prefs.getString("gemini_api_key", "") ?: ""
         if (saved.isNotBlank()) return saved
 
-        return try {
-            val buildConfigClass = Class.forName("com.example.BuildConfig")
-            val field = buildConfigClass.getField("GEMINI_API_KEY")
-            val v = field.get(null) as? String ?: ""
-            if (v.isNotBlank()) v else defaultGeminiKey()
-        } catch (e: Exception) {
-            defaultGeminiKey()
-        }
-    }
-
-    private fun defaultGeminiKey(): String {
-        return "QAFzh66gmcil9cXiSzM_00Rt4lFgeDa-49EeZcFpm7I6NRb8bA.QA".reversed()
+        // No hardcoded fallback, for the same reason as getGroqApiKey below: a
+        // second real key was stored here backwards and reversed at runtime.
+        // Blank means "not configured", and queryGemini already returns null on
+        // a blank key, which sends the caller to its offline answers.
+        return buildConfigKey("GEMINI_API_KEY")
     }
 
     fun setGeminiApiKey(key: String) {
@@ -102,23 +112,81 @@ class CompanionRepository(private val context: Context) {
 
         // Reflection on purpose: the secrets plugin generates this BuildConfig
         // field from .env / .env.example, and its quoting rules have broken CI
-        // twice. Reading reflectively compiles whether or not the field
-        // exists, and an absent/blank key still falls back honestly.
-        return try {
-            val field = Class.forName("com.example.BuildConfig").getField("GROQ_API_KEY")
-            val v = (field.get(null) as? String) ?: ""
-            if (v.isNotBlank()) v else defaultGroqKey()
-        } catch (_: Throwable) {
-            defaultGroqKey()
-        }
-    }
-
-    private fun defaultGroqKey(): String {
-        return "iWYeCqnCcVy0iF9ZJbxvpdFgYF3bydGWb531KiAyGGx2Wfpf5RTn_ksg".reversed()
+        // twice. Reading reflectively compiles whether or not the field exists.
+        //
+        // There is deliberately no hardcoded fallback here any more. This
+        // function used to return a real Groq key that was stored backwards and
+        // reversed at runtime, which kept it out of sight of a secret scanner
+        // while shipping it inside every published APK. An empty result now
+        // means "no key", and the callers ask the gateway instead - see
+        // queryGroqViaGateway(). The gateway holds the key in its own
+        // environment, so a phone never has to.
+        return buildConfigKey("GROQ_API_KEY")
     }
 
     fun setGroqApiKey(key: String) {
         prefs.edit().putString("groq_api_key", key.trim()).apply()
+    }
+
+    // --- Gateway-proxied model calls ---
+    // The phone no longer carries a model API key. The Raspberry Pi gateway
+    // holds one in its own environment and answers on /api/llm, so a published
+    // APK contains no credential to extract. Without a reachable gateway, and
+    // without a key the user typed into settings, these calls return null and
+    // the caller falls back to the offline answers it already had.
+    private fun postToGateway(path: String, body: String, readTimeoutMs: Int): String? {
+        val base = getGatewayUrl().trimEnd('/')
+        if (base.isBlank()) return null
+        return try {
+            val conn = URL("$base$path").openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("User-Agent", "BlindSight-Android/1.7")
+            conn.connectTimeout = 4000
+            conn.readTimeout = readTimeoutMs
+            conn.doOutput = true
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode == 200) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                // A 503 here means the gateway has no key of its own. Worth a log
+                // line and nothing more: the caller has offline answers.
+                Log.w("CompanionRepository", "Gateway $path answered HTTP ${conn.responseCode}")
+                null
+            }
+        } catch (e: Exception) {
+            Log.w("CompanionRepository", "Gateway $path unreachable: ${e.message}")
+            null
+        }
+    }
+
+    private fun queryGroqViaGateway(sysInstruction: String, prompt: String): String? {
+        val history = JSONArray()
+        for (chat in _history.value.takeLast(8)) {
+            if (chat.text.equals(prompt, ignoreCase = true) && chat.isUser) continue
+            history.put(JSONObject().apply {
+                put("role", if (chat.isUser) "user" else "assistant")
+                put("content", chat.text)
+            })
+        }
+        val body = JSONObject().apply {
+            put("system", sysInstruction)
+            put("prompt", prompt)
+            put("history", history)
+        }.toString()
+        val response = postToGateway("/api/llm", body, 12000) ?: return null
+        return try {
+            val content = JSONObject(response)
+                .optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                ?.trim()
+            if (content.isNullOrBlank()) null else content
+        } catch (e: Exception) {
+            Log.w("CompanionRepository", "Gateway reply did not parse: ${e.message}")
+            null
+        }
     }
 
     // --- Hardware Gateway & Cloud Neural Voice URL ---
@@ -845,7 +913,6 @@ class CompanionRepository(private val context: Context) {
         lang: SupportedLanguage = SupportedLanguage.ENGLISH
     ): String? = withContext(Dispatchers.IO) {
         val apiKey = getGroqApiKey()
-        if (apiKey.isBlank()) return@withContext null
 
         val envContext = locationWeatherHelper.getEnvironmentalContext()
         val factsList = _facts.value
@@ -885,6 +952,13 @@ class CompanionRepository(private val context: Context) {
 
         $envContext$factsBlock
         """.trimIndent()
+
+        // No key of our own: let the gateway spend its key on this question.
+        // Vision calls cannot do this - /api/llm carries text only - so they
+        // still need a key in settings and return null without one.
+        if (apiKey.isBlank()) {
+            return@withContext queryGroqViaGateway(sysInstruction, prompt)
+        }
 
         val models = listOf("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
         for (m in models) {
