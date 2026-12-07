@@ -109,6 +109,36 @@ Configured in `firmware/esp32_main/BlindSight_Main_ESP32.ino`:
 | **Tactile Push Button** | Push-To-Talk / Setup | `GPIO 32` | Active LOW; short press fires reflex, hold &ge;3s opens setup portal |
 | **Status LED** | System Beacon | `GPIO 2` | Onboard status indicator |
 
+### Glasses variant (3× VL53L0X laser ToF)
+
+The matrix above is the **cane** build. The glasses build uses the same DevKit V1,
+the same audio and button pins, and laser time-of-flight ranging instead of
+ultrasonic — a different sensor, a different bus, and one extra problem the cane
+never had: three VL53L0X chips all power up at I²C address `0x29`, so the firmware
+holds each one's XSHUT line low and re-addresses them one at a time to `0x30`,
+`0x31` and `0x32`. That needs a 10 kΩ pulldown on every XSHUT or the bus locks.
+
+Configured in `firmware/esp32_glasses/BlindSight_Glasses.ino`:
+
+| Component | Function | ESP32 GPIO | Notes |
+|---|---|---|---|
+| **All 3 VL53L0X** | I²C SDA / SCL | `SDA 21` / `SCL 23` | one shared bus, 400 kHz |
+| **VL53L0X LEFT** | XSHUT → address `0x30` | `GPIO 13` | 10 kΩ pulldown to GND |
+| **VL53L0X CENTRE** | XSHUT → address `0x31` | `GPIO 14` | 10 kΩ pulldown to GND |
+| **VL53L0X RIGHT** | XSHUT → address `0x32` | `GPIO 27` | 10 kΩ pulldown to GND |
+| **PCM5102 I2S DAC** | BCK / WS / DIN | `GPIO 26` / `25` / `22` | as the cane build |
+| **Tactile Push Button** | reflex reading / portal | `GPIO 32` | active LOW; hold ≥3 s opens the setup portal |
+| **ESP32-CAM + OV2640** | image source | — | ESP-NOW to this board, not wired to it |
+
+Full wiring, power tree, flashing order and pre-power checklist:
+[`docs/hardware/BlindSight_Glasses_Circuit_v3.html`](docs/hardware/BlindSight_Glasses_Circuit_v3.html).
+Pin data in table form: [`docs/hardware/GLASSES_V1_PIN_CHART.md`](docs/hardware/GLASSES_V1_PIN_CHART.md).
+
+**Neither build has been assembled.** Both firmware sketches compile in CI for
+their boards; the reflex tier that was demonstrated ran on the cane's HC-SR04
+board. Distances, currents and ranges in these documents are datasheet or design
+figures, not measurements.
+
 ---
 
 ## Connecting the Android App to the Hardware Cam
@@ -151,8 +181,18 @@ Configured in `firmware/esp32_main/BlindSight_Main_ESP32.ino`:
 ### Edge Intelligence Gateway
 ```bash
 pip install -r edge_server/requirements.txt
-python edge_server/server.py # Starts Flask gateway on 0.0.0.0:5000
+python edge_server/server.py      # bench test: Flask's own server on 0.0.0.0:5000
+
+# as a service (what blindsight-voice.service runs):
+gunicorn --workers 1 --threads 8 --timeout 120 wsgi:app   # from inside edge_server/
 ```
+
+`--workers 1` is a requirement, not a tuning choice. The gateway keeps the last
+vision description, the frame timestamp, `MIC_LOCK`, `ASSISTANT_LOCK` and the
+hourly sweeper thread in process memory, so extra workers each get their own copy
+and the locks stop locking. Threads share it. `edge_server/wsgi.py` also starts
+the wake-word microphone listener, which `python server.py` starts from its
+`__main__` block — code gunicorn never runs.
 
 The gateway is the only component that should hold a model API key. Put it in an
 untracked `.env` beside `edge_server/server.py`:
@@ -161,6 +201,28 @@ untracked `.env` beside `edge_server/server.py`:
 GROQ_API_KEY=gsk_your_own_key   # enables /api/llm and /api/transcribe
 GEMINI_API_KEY=your_own_key     # enables gateway-side scene vision
 ```
+
+**The gateway is open by default and serves plain HTTP.** Anything that can reach
+the Pi can call every route and spend that key. Two protections exist and stay off
+until you set them, so enabling them is a choice rather than a surprise:
+
+```bash
+BLINDSIGHT_API_TOKEN=a_long_random_string   # bearer token on the 10 sensitive routes
+BLINDSIGHT_CHAT_RATE_LIMIT=20               # POSTs per minute per address, then 429
+```
+
+`/health` stays open either way and reports `auth_required` and
+`rate_limit_per_minute`, so a client can tell "offline" from "wrong token". The web
+app has a field for the token in its edge camera modal. **The Android app does not
+yet** — it can send one but has no settings input to store it in, so with a token
+set the phone falls back to its offline answers. Do not enable the token on an
+install that depends on the phone. And a token is not encryption: without TLS it
+still crosses the LAN in clear text.
+
+Both variables were documented here for a long time and read by nothing at all,
+which is worse than absent: copying the template implied protection that did not
+exist. `tools/test_edge_server.py` now fails if a documented variable is unread,
+and fails if either is listed while unenforced or enforced while undocumented.
 
 The phone carries no key. When it has none in its settings it asks the gateway on
 `/api/llm`, so a published APK contains no credential to extract; without a

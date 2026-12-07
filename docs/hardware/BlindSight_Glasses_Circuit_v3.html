@@ -1,0 +1,899 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BlindSight Glasses — Circuit Diagram v3</title>
+<style>
+  body{margin:0;background:#0e1117;color:#e6edf3;font-family:"Segoe UI",system-ui,sans-serif;padding:24px}
+  h1{color:#58a6ff;margin:0 0 4px;font-size:26px}
+  .sub{color:#8b949e;margin-bottom:22px;font-size:14px}
+  h2{color:#58a6ff;border-bottom:1px solid #30363d;padding-bottom:6px;margin-top:34px;font-size:19px}
+  h3{color:#e6edf3;margin:20px 0 6px;font-size:16px}
+  .wrap{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:16px;margin-bottom:18px}
+  .warn{background:#3d1f00;border-left:4px solid #f0883e;padding:10px 14px;border-radius:6px;margin:12px 0;font-size:14px}
+  .bad{background:#3d0f12;border-left:4px solid #f85149;padding:10px 14px;border-radius:6px;margin:12px 0;font-size:14px}
+  .ok{background:#0f2a16;border-left:4px solid #3fb950;padding:10px 14px;border-radius:6px;margin:12px 0;font-size:14px}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;margin:10px 0}
+  th{background:#1f3864;color:#fff;text-align:left;padding:8px 10px}
+  td{border:1px solid #30363d;padding:7px 10px}
+  tr:nth-child(even) td{background:#12171e}
+  code{background:#21262d;padding:2px 6px;border-radius:4px;color:#79c0ff;font-size:13px}
+  .legend{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;margin-bottom:10px}
+  .legend span{display:flex;align-items:center;gap:6px}
+  .sw{width:22px;height:4px;border-radius:2px;display:inline-block}
+  ul,ol{line-height:1.7;font-size:14px}
+  .skip{position:absolute;left:-9999px}
+  .skip:focus{left:12px;top:12px;z-index:9;background:#58a6ff;color:#0e1117;padding:8px 12px;border-radius:6px}
+  @media print{body{background:#fff;color:#111}h1,h2,h3{color:#000}.wrap{background:#fff;border-color:#bbb}
+    th{background:#333}td{border-color:#bbb}tr:nth-child(even) td{background:#f2f2f2}.sub{color:#444}
+    .warn,.bad,.ok{background:#fff;color:#111}}
+</style>
+</head>
+<body>
+<a class="skip" href="#contents">Skip to contents</a>
+
+<h1>BlindSight — Glasses Circuit Diagram v3</h1>
+<div class="sub">
+  3&times; VL53L0X laser ToF &middot; ESP32 DevKit V1 &middot; ESP32-CAM (AI Thinker) with OV2640 &middot; Raspberry Pi gateway &middot; Android companion
+</div>
+
+<div class="bad" id="status">
+  <strong>Read this first — what has and has not been proven.</strong>
+  Every pin number, GPIO, I&sup2;C address, timing constant and wireless contract on this page was read out of
+  <code>firmware/esp32_glasses/BlindSight_Glasses.ino</code> and <code>firmware/esp32_cam/BlindSight_Camera.ino</code>,
+  and both sketches compile in CI for their boards (<code>.github/workflows/ci.yml</code>, the <code>firmware</code> job).
+  <strong>The glasses have never been assembled and nothing on this page has been measured on real hardware.</strong>
+  The reflex tier that was demonstrated ran on the earlier HC-SR04 cane board, not on these lasers.
+  Where this page states a current draw, a range or a distance it is the datasheet or the design intent, not an observation.
+</div>
+
+<div class="legend">
+  <span><i class="sw" style="background:#f85149"></i> 5V</span>
+  <span><i class="sw" style="background:#3fb950"></i> 3V3</span>
+  <span><i class="sw" style="background:#8b949e"></i> GND</span>
+  <span><i class="sw" style="background:#58a6ff"></i> I&sup2;C / digital signal</span>
+  <span><i class="sw" style="background:#d2a8ff"></i> Audio (I&sup2;S)</span>
+  <span><i class="sw" style="background:#a371f7"></i> Wireless (BLE / Wi-Fi / ESP-NOW)</span>
+</div>
+
+<h2 id="contents">Contents</h2>
+<div class="wrap"><ol>
+  <li><a href="#system" style="color:#58a6ff">System map — what talks to what, and what cannot</a></li>
+  <li><a href="#main" style="color:#58a6ff">Main board — ESP32 DevKit V1 pinout</a></li>
+  <li><a href="#tof" style="color:#58a6ff">The three VL53L0X sensors — shared bus, separate XSHUT, 10 k&Omega; pulldowns</a></li>
+  <li><a href="#address" style="color:#58a6ff">Why all three start at 0x29, and the boot sequence that fixes it</a></li>
+  <li><a href="#cam" style="color:#58a6ff">ESP32-CAM with OV2640 — power, FPC and flashing</a></li>
+  <li><a href="#audio" style="color:#58a6ff">Audio out and the reflex button</a></li>
+  <li><a href="#power" style="color:#58a6ff">Power tree and the single star ground</a></li>
+  <li><a href="#espnow" style="color:#58a6ff">ESP-NOW image contract</a></li>
+  <li><a href="#ble" style="color:#58a6ff">BLE contract to the Android phone</a></li>
+  <li><a href="#pi" style="color:#58a6ff">Raspberry Pi gateway — hardware and network</a></li>
+  <li><a href="#timing" style="color:#58a6ff">Firmware timing and distance constants</a></li>
+  <li><a href="#checklist" style="color:#58a6ff">Pre-power checklist</a></li>
+</ol></div>
+
+<h2 id="system">1 · System map</h2>
+<div class="wrap">
+<svg viewBox="0 0 960 600" width="100%" role="img" aria-label="System map of the glasses, camera, phone and Raspberry Pi">
+  <defs>
+    <marker id="ar" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L0,6 L8,3 z" fill="#8b949e"/>
+    </marker>
+    <marker id="arp" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L0,6 L8,3 z" fill="#a371f7"/>
+    </marker>
+    <marker id="arr" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L0,6 L8,3 z" fill="#f85149"/>
+    </marker>
+  </defs>
+
+  <!-- glasses group -->
+  <rect x="16" y="16" width="430" height="330" rx="12" fill="none" stroke="#30363d" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="30" y="40" fill="#8b949e" font-size="13" font-weight="700">GLASSES (left + right temple, one common ground)</text>
+
+  <!-- cam -->
+  <rect x="36" y="60" width="150" height="86" rx="8" fill="#1c2128" stroke="#f0883e" stroke-width="2"/>
+  <text x="111" y="84" fill="#f0883e" font-size="13" font-weight="700" text-anchor="middle">ESP32-CAM</text>
+  <text x="111" y="103" fill="#8b949e" font-size="11" text-anchor="middle">AI Thinker</text>
+  <text x="111" y="120" fill="#8b949e" font-size="11" text-anchor="middle">+ OV2640</text>
+  <text x="111" y="137" fill="#58a6ff" font-size="10" text-anchor="middle">right temple</text>
+
+  <!-- main -->
+  <rect x="266" y="52" width="164" height="102" rx="8" fill="#1c2128" stroke="#58a6ff" stroke-width="2"/>
+  <text x="348" y="78" fill="#58a6ff" font-size="13" font-weight="700" text-anchor="middle">ESP32 DevKit V1</text>
+  <text x="348" y="97" fill="#8b949e" font-size="11" text-anchor="middle">main board</text>
+  <text x="348" y="115" fill="#8b949e" font-size="11" text-anchor="middle">reflex decisions</text>
+  <text x="348" y="133" fill="#3fb950" font-size="11" text-anchor="middle">speaks on the glasses</text>
+
+  <!-- espnow arrow cam -> main -->
+  <line x1="186" y1="100" x2="262" y2="100" stroke="#a371f7" stroke-width="3" marker-end="url(#arp)"/>
+  <text x="224" y="92" fill="#a371f7" font-size="10.5" text-anchor="middle">ESP-NOW</text>
+  <text x="224" y="116" fill="#8b949e" font-size="9.5" text-anchor="middle">JPEG chunks</text>
+
+  <!-- tof sensors -->
+  <rect x="36" y="182" width="86" height="62" rx="6" fill="#1c2128" stroke="#58a6ff" stroke-width="2"/>
+  <text x="79" y="204" fill="#e6edf3" font-size="11.5" font-weight="700" text-anchor="middle">VL53L0X</text>
+  <text x="79" y="221" fill="#8b949e" font-size="10.5" text-anchor="middle">LEFT</text>
+  <text x="79" y="236" fill="#58a6ff" font-size="10.5" text-anchor="middle">0x30</text>
+
+  <rect x="138" y="182" width="86" height="62" rx="6" fill="#1c2128" stroke="#58a6ff" stroke-width="2"/>
+  <text x="181" y="204" fill="#e6edf3" font-size="11.5" font-weight="700" text-anchor="middle">VL53L0X</text>
+  <text x="181" y="221" fill="#8b949e" font-size="10.5" text-anchor="middle">CENTRE</text>
+  <text x="181" y="236" fill="#58a6ff" font-size="10.5" text-anchor="middle">0x31</text>
+
+  <rect x="240" y="182" width="86" height="62" rx="6" fill="#1c2128" stroke="#58a6ff" stroke-width="2"/>
+  <text x="283" y="204" fill="#e6edf3" font-size="11.5" font-weight="700" text-anchor="middle">VL53L0X</text>
+  <text x="283" y="221" fill="#8b949e" font-size="10.5" text-anchor="middle">RIGHT</text>
+  <text x="283" y="236" fill="#58a6ff" font-size="10.5" text-anchor="middle">0x32</text>
+
+  <!-- i2c bus -->
+  <line x1="79" y1="244" x2="79" y2="266" stroke="#58a6ff" stroke-width="2"/>
+  <line x1="181" y1="244" x2="181" y2="266" stroke="#58a6ff" stroke-width="2"/>
+  <line x1="283" y1="244" x2="283" y2="266" stroke="#58a6ff" stroke-width="2"/>
+  <line x1="60" y1="266" x2="300" y2="266" stroke="#58a6ff" stroke-width="3"/>
+  <text x="181" y="284" fill="#58a6ff" font-size="10.5" text-anchor="middle">one I²C bus · SDA 21 · SCL 23</text>
+
+  <!-- xshut -->
+  <line x1="79" y1="182" x2="79" y2="168" stroke="#58a6ff" stroke-width="1.6"/>
+  <line x1="181" y1="182" x2="181" y2="168" stroke="#58a6ff" stroke-width="1.6"/>
+  <line x1="283" y1="182" x2="283" y2="168" stroke="#58a6ff" stroke-width="1.6"/>
+  <line x1="79" y1="168" x2="330" y2="168" stroke="#58a6ff" stroke-width="1.6"/>
+  <line x1="181" y1="168" x2="181" y2="168" stroke="#58a6ff" stroke-width="1.6"/>
+  <text x="205" y="162" fill="#8b949e" font-size="10">XSHUT 13 / 14 / 27 (each with a 10 kΩ pulldown)</text>
+
+  <!-- audio + button -->
+  <rect x="346" y="182" width="88" height="62" rx="6" fill="#1c2128" stroke="#d2a8ff" stroke-width="2"/>
+  <text x="390" y="204" fill="#d2a8ff" font-size="11.5" font-weight="700" text-anchor="middle">PCM5102</text>
+  <text x="390" y="221" fill="#8b949e" font-size="10.5" text-anchor="middle">+ speaker</text>
+  <text x="390" y="236" fill="#8b949e" font-size="10" text-anchor="middle">I²S</text>
+  <line x1="390" y1="182" x2="390" y2="154" stroke="#d2a8ff" stroke-width="2"/>
+  <line x1="390" y1="154" x2="348" y2="154" stroke="#d2a8ff" stroke-width="2"/>
+
+  <rect x="346" y="270" width="88" height="50" rx="6" fill="#1c2128" stroke="#3fb950" stroke-width="2"/>
+  <text x="390" y="290" fill="#3fb950" font-size="11.5" font-weight="700" text-anchor="middle">TACTILE</text>
+  <text x="390" y="307" fill="#8b949e" font-size="10.5" text-anchor="middle">GPIO 32 → GND</text>
+
+  <text x="36" y="330" fill="#8b949e" font-size="10.5">60–80 g target · 5 V ≈ 0.7 A peak · star ground, never split</text>
+
+  <!-- phone -->
+  <rect x="520" y="60" width="170" height="110" rx="10" fill="#1c2128" stroke="#3fb950" stroke-width="2"/>
+  <text x="605" y="86" fill="#3fb950" font-size="13.5" font-weight="700" text-anchor="middle">ANDROID PHONE</text>
+  <text x="605" y="106" fill="#8b949e" font-size="11" text-anchor="middle">companion app</text>
+  <text x="605" y="124" fill="#8b949e" font-size="11" text-anchor="middle">earbuds speak reflex</text>
+  <text x="605" y="142" fill="#8b949e" font-size="11" text-anchor="middle">carries no API key</text>
+  <line x1="434" y1="103" x2="516" y2="110" stroke="#a371f7" stroke-width="3" marker-end="url(#arp)"/>
+  <text x="474" y="92" fill="#a371f7" font-size="10.5" text-anchor="middle">BLE</text>
+  <text x="474" y="128" fill="#8b949e" font-size="9.5" text-anchor="middle">~10 m indoors</text>
+
+  <!-- pi -->
+  <rect x="520" y="240" width="170" height="118" rx="10" fill="#1c2128" stroke="#f85149" stroke-width="2"/>
+  <text x="605" y="266" fill="#f85149" font-size="13.5" font-weight="700" text-anchor="middle">RASPBERRY PI</text>
+  <text x="605" y="286" fill="#8b949e" font-size="11" text-anchor="middle">gateway, port 5000</text>
+  <text x="605" y="304" fill="#8b949e" font-size="11" text-anchor="middle">YOLOv8n ONNX</text>
+  <text x="605" y="322" fill="#8b949e" font-size="11" text-anchor="middle">holds the model key</text>
+  <text x="605" y="344" fill="#f85149" font-size="10.5" text-anchor="middle">plain HTTP · auth optional</text>
+  <line x1="348" y1="154" x2="348" y2="200" stroke="#a371f7" stroke-width="0"/>
+  <path d="M 430 130 Q 480 220 516 270" fill="none" stroke="#a371f7" stroke-width="3" marker-end="url(#arp)"/>
+  <text x="452" y="212" fill="#a371f7" font-size="10.5">Wi-Fi HTTP</text>
+  <text x="452" y="228" fill="#8b949e" font-size="9.5">/health, /analyse</text>
+  <line x1="605" y1="170" x2="605" y2="236" stroke="#a371f7" stroke-width="3" marker-end="url(#arp)"/>
+  <text x="618" y="200" fill="#a371f7" font-size="10.5">/api/llm, /api/transcribe</text>
+  <text x="618" y="216" fill="#8b949e" font-size="9.5">the phone borrows the key</text>
+
+  <!-- pi camera -->
+  <rect x="730" y="262" width="120" height="74" rx="8" fill="#1c2128" stroke="#f0883e" stroke-width="2"/>
+  <text x="790" y="286" fill="#f0883e" font-size="12" font-weight="700" text-anchor="middle">Pi CAMERA</text>
+  <text x="790" y="304" fill="#8b949e" font-size="10.5" text-anchor="middle">CSI ribbon</text>
+  <text x="790" y="320" fill="#8b949e" font-size="10.5" text-anchor="middle">15-pin</text>
+  <line x1="690" y1="299" x2="726" y2="299" stroke="#f0883e" stroke-width="3"/>
+
+  <!-- cloud -->
+  <rect x="730" y="76" width="120" height="78" rx="8" fill="#1c2128" stroke="#8b949e" stroke-width="2"/>
+  <text x="790" y="100" fill="#8b949e" font-size="12" font-weight="700" text-anchor="middle">GROQ CLOUD</text>
+  <text x="790" y="118" fill="#8b949e" font-size="10.5" text-anchor="middle">reached only by</text>
+  <text x="790" y="134" fill="#8b949e" font-size="10.5" text-anchor="middle">the Pi's key</text>
+  <line x1="690" y1="280" x2="712" y2="280" stroke="#8b949e" stroke-width="0"/>
+  <path d="M 660 240 Q 700 190 726 130" fill="none" stroke="#8b949e" stroke-width="2" marker-end="url(#ar)"/>
+
+  <!-- web app: blocked -->
+  <rect x="240" y="420" width="230" height="100" rx="10" fill="#1c2128" stroke="#f85149" stroke-width="2" stroke-dasharray="5 4"/>
+  <text x="355" y="446" fill="#f85149" font-size="13" font-weight="700" text-anchor="middle">WEB APP (PWA)</text>
+  <text x="355" y="466" fill="#8b949e" font-size="11" text-anchor="middle">blindsightai.vercel.app</text>
+  <text x="355" y="484" fill="#8b949e" font-size="11" text-anchor="middle">served over HTTPS</text>
+  <text x="355" y="504" fill="#f85149" font-size="10.5" text-anchor="middle">no Bluetooth · calls need an HTTP page</text>
+  <line x1="420" y1="420" x2="545" y2="360" stroke="#f85149" stroke-width="3" stroke-dasharray="7 5"/>
+  <text x="512" y="410" fill="#f85149" font-size="10.5" text-anchor="middle">BLOCKED from an HTTPS host</text>
+  <text x="355" y="546" fill="#f85149" font-size="10" text-anchor="middle">an HTTPS page may not call an HTTP origin</text>
+
+  <!-- power bank -->
+  <rect x="16" y="420" width="180" height="86" rx="10" fill="#1c2128" stroke="#f85149" stroke-width="2"/>
+  <text x="106" y="446" fill="#f85149" font-size="13" font-weight="700" text-anchor="middle">POCKET POWER BANK</text>
+  <text x="106" y="466" fill="#8b949e" font-size="11" text-anchor="middle">5 V · 2 A minimum</text>
+  <text x="106" y="484" fill="#8b949e" font-size="11" text-anchor="middle">USB-A → USB-C braided</text>
+  <path d="M 106 420 Q 106 380 200 350" fill="none" stroke="#f85149" stroke-width="3" marker-end="url(#arr)"/>
+  <path d="M 150 420 Q 200 400 260 400 L 260 386" fill="none" stroke="#f85149" stroke-width="0"/>
+  <text x="120" y="400" fill="#8b949e" font-size="10">one 5 V rail for both boards</text>
+
+  <rect x="560" y="420" width="290" height="100" rx="10" fill="#0f2a16" stroke="#3fb950" stroke-width="2"/>
+  <text x="705" y="446" fill="#3fb950" font-size="13" font-weight="700" text-anchor="middle">THREE AUDIO PATHS</text>
+  <text x="580" y="468" fill="#8b949e" font-size="11">1. glasses speaker — safety primary, works with no phone</text>
+  <text x="580" y="486" fill="#8b949e" font-size="11">2. phone earbuds — reflex relayed over BLE</text>
+  <text x="580" y="504" fill="#8b949e" font-size="11">3. phone speaker — PWA Web Speech</text>
+</svg>
+</div>
+
+<div class="warn">
+  <strong>The web app is wired to this gateway, but only when the page itself is served over HTTP.</strong>
+  <code>src/</code> contacts the Pi three ways: <code>App.tsx</code> polls <code>/api/health</code> every 8 s for the
+  status chip, <code>EdgeCameraModal.tsx</code> polls <code>/api/latest-frame</code> for the live camera view, and
+  <code>visionAi.ts</code> posts questions and frames to <code>/api/chat</code> so the Pi answers with the key it holds
+  rather than the browser holding one. The address comes from the one the user saves in the camera modal —
+  <code>localStorage.blindsight_edge_url</code> — and the AI path deliberately has no hardcoded LAN fallback, because
+  posting someone's question and camera frame to a guessed address would send it to whatever device answers there.
+  <br /><br />
+  The blocker is a browser rule, not missing code: <strong>an HTTPS page may not call an HTTP origin.</strong> So the
+  Vercel-hosted PWA cannot reach a home gateway at all — not for health, not for frames, not for answers — until the
+  gateway serves TLS. Open the app from the Pi's own address
+  (<code>http://&lt;Pi-IP&gt;:5000</code>) and every one of those calls works. The app detects this case and says so
+  instead of reporting a network failure, because retrying can never fix it. The Android app is unaffected: its
+  manifest sets <code>usesCleartextTraffic="true"</code> and its saved gateway URL is <code>http://</code>.
+</div>
+
+<h2 id="main">2 · Main board — ESP32 DevKit V1</h2>
+<div class="wrap">
+<svg viewBox="0 0 900 470" width="100%" role="img" aria-label="ESP32 DevKit V1 pinout showing every pin this project uses">
+  <!-- board -->
+  <rect x="300" y="30" width="300" height="410" rx="12" fill="#1c2128" stroke="#58a6ff" stroke-width="2.5"/>
+  <text x="450" y="62" fill="#58a6ff" font-size="16" font-weight="700" text-anchor="middle">ESP32 DevKit V1</text>
+  <text x="450" y="82" fill="#8b949e" font-size="11.5" text-anchor="middle">38-pin · main glasses board</text>
+  <!-- usb -->
+  <rect x="404" y="16" width="92" height="26" rx="4" fill="#21262d" stroke="#8b949e" stroke-width="1.6"/>
+  <text x="450" y="34" fill="#8b949e" font-size="11" text-anchor="middle">USB (5 V in)</text>
+  <!-- antenna keepout -->
+  <rect x="330" y="52" width="240" height="10" rx="3" fill="none" stroke="#f85149" stroke-width="1" stroke-dasharray="4 3"/>
+
+  <!-- left column pins -->
+  <g font-size="11.5" fill="#e6edf3">
+    <text x="292" y="120" text-anchor="end">3V3</text>
+    <text x="292" y="152" text-anchor="end">GND</text>
+    <text x="292" y="184" text-anchor="end">GPIO 21</text>
+    <text x="292" y="216" text-anchor="end">GPIO 23</text>
+    <text x="292" y="248" text-anchor="end">GPIO 13</text>
+    <text x="292" y="280" text-anchor="end">GPIO 14</text>
+    <text x="292" y="312" text-anchor="end">GPIO 27</text>
+    <text x="292" y="344" text-anchor="end">GPIO 32</text>
+    <text x="292" y="376" text-anchor="end">VIN / 5V</text>
+  </g>
+  <!-- right column pins -->
+  <g font-size="11.5" fill="#e6edf3">
+    <text x="608" y="120">GPIO 26</text>
+    <text x="608" y="152">GPIO 25</text>
+    <text x="608" y="184">GPIO 22</text>
+    <text x="608" y="216">GPIO 0</text>
+    <text x="608" y="248">GPIO 2</text>
+    <text x="608" y="280">GPIO 4</text>
+    <text x="608" y="312">GPIO 5</text>
+    <text x="608" y="344">EN</text>
+  </g>
+  <!-- pin pads -->
+  <g>
+    <rect x="296" y="110" width="18" height="12" fill="#3fb950"/><rect x="296" y="142" width="18" height="12" fill="#8b949e"/>
+    <rect x="296" y="174" width="18" height="12" fill="#58a6ff"/><rect x="296" y="206" width="18" height="12" fill="#58a6ff"/>
+    <rect x="296" y="238" width="18" height="12" fill="#58a6ff"/><rect x="296" y="270" width="18" height="12" fill="#58a6ff"/>
+    <rect x="296" y="302" width="18" height="12" fill="#58a6ff"/><rect x="296" y="334" width="18" height="12" fill="#3fb950"/>
+    <rect x="296" y="366" width="18" height="12" fill="#f85149"/>
+    <rect x="586" y="110" width="18" height="12" fill="#d2a8ff"/><rect x="586" y="142" width="18" height="12" fill="#d2a8ff"/>
+    <rect x="586" y="174" width="18" height="12" fill="#d2a8ff"/>
+    <rect x="586" y="206" width="18" height="12" fill="#30363d"/><rect x="586" y="238" width="18" height="12" fill="#30363d"/>
+    <rect x="586" y="270" width="18" height="12" fill="#30363d"/><rect x="586" y="302" width="18" height="12" fill="#30363d"/>
+    <rect x="586" y="334" width="18" height="12" fill="#30363d"/>
+  </g>
+
+  <!-- left wires out -->
+  <g stroke-width="2">
+    <line x1="296" y1="116" x2="150" y2="116" stroke="#3fb950"/>
+    <line x1="296" y1="148" x2="150" y2="148" stroke="#8b949e"/>
+    <line x1="296" y1="180" x2="150" y2="180" stroke="#58a6ff"/>
+    <line x1="296" y1="212" x2="150" y2="212" stroke="#58a6ff"/>
+    <line x1="296" y1="244" x2="150" y2="244" stroke="#58a6ff"/>
+    <line x1="296" y1="276" x2="150" y2="276" stroke="#58a6ff"/>
+    <line x1="296" y1="308" x2="150" y2="308" stroke="#58a6ff"/>
+    <line x1="296" y1="340" x2="150" y2="340" stroke="#3fb950"/>
+    <line x1="296" y1="372" x2="150" y2="372" stroke="#f85149"/>
+  </g>
+  <g font-size="11.5" fill="#8b949e" text-anchor="end">
+    <text x="144" y="120">→ sensors VIN, PCM5102 VCC (≈60 mA total)</text>
+    <text x="144" y="152">→ star ground, every module</text>
+    <text x="144" y="184">→ SDA, all three sensors</text>
+    <text x="144" y="216">→ SCL, all three sensors</text>
+    <text x="144" y="248">→ XSHUT sensor 0 (LEFT)</text>
+    <text x="144" y="280">→ XSHUT sensor 1 (CENTRE)</text>
+    <text x="144" y="312">→ XSHUT sensor 2 (RIGHT)</text>
+    <text x="144" y="344">→ reflex button, other side to GND</text>
+    <text x="144" y="376">← 5 V in (leave unpowered if USB supplies it)</text>
+  </g>
+
+  <!-- right wires out -->
+  <g stroke-width="2">
+    <line x1="604" y1="116" x2="742" y2="116" stroke="#d2a8ff"/>
+    <line x1="604" y1="148" x2="742" y2="148" stroke="#d2a8ff"/>
+    <line x1="604" y1="180" x2="742" y2="180" stroke="#d2a8ff"/>
+  </g>
+  <g font-size="11.5" fill="#8b949e">
+    <text x="748" y="120">→ PCM5102 BCK</text>
+    <text x="748" y="152">→ PCM5102 LCK (WS)</text>
+    <text x="748" y="184">→ PCM5102 DIN</text>
+  </g>
+  <g font-size="11" fill="#6e7681">
+    <text x="748" y="220">GPIO 0, 2, 4, 5, EN — unused by this build</text>
+    <text x="748" y="240">GPIO 0 and 2 are strapping pins: leave them free,</text>
+    <text x="748" y="256">wiring a sensor here can stop the board booting.</text>
+    <text x="748" y="284">Flashing: hold BOOT, tap EN, release BOOT.</text>
+    <text x="748" y="304">Board: "ESP32 Dev Module", partition huge_app.</text>
+  </g>
+
+  <!-- centre notes -->
+  <g font-size="11" fill="#8b949e" text-anchor="middle">
+    <text x="450" y="200">SDA/SCL are shared by all three</text>
+    <text x="450" y="218">sensors on one bus. The three</text>
+    <text x="450" y="236">XSHUT lines are what make that</text>
+    <text x="450" y="254">possible — see section 3.</text>
+    <text x="450" y="292">Button reads INPUT_PULLUP:</text>
+    <text x="450" y="310">pressed = LOW. No external</text>
+    <text x="450" y="328">pull-up resistor needed.</text>
+    <text x="450" y="366">BLE + Wi-Fi are on-chip,</text>
+    <text x="450" y="384">nothing to wire.</text>
+  </g>
+</svg>
+</div>
+
+<h3>Every pin this project uses, against the firmware symbol that defines it</h3>
+<p>This table is the authoritative pin list for the glasses variant and
+<code>tools/check_hardware_docs.py</code> reads it in CI, comparing each row against the
+<code>#define</code> of the same name in <code>BlindSight_Glasses.ino</code>. If the firmware moves a pin and this table
+does not follow, the build fails. Anything not in this table is unused by the glasses build.</p>
+<table id="pin-table">
+<tr><th>Role</th><th>Firmware symbol</th><th>Value</th><th>Connects to</th></tr>
+<tr><td>I&sup2;C data</td><td><code>I2C_SDA</code></td><td>21</td><td>SDA of all three VL53L0X, one shared bus</td></tr>
+<tr><td>I&sup2;C clock</td><td><code>I2C_SCL</code></td><td>23</td><td>SCL of all three VL53L0X</td></tr>
+<tr><td>Left sensor enable</td><td><code>XSHUT_L</code></td><td>13</td><td>VL53L0X #0 XSHUT, with a 10 k&Omega; pulldown to GND</td></tr>
+<tr><td>Centre sensor enable</td><td><code>XSHUT_C</code></td><td>14</td><td>VL53L0X #1 XSHUT, with a 10 k&Omega; pulldown to GND</td></tr>
+<tr><td>Right sensor enable</td><td><code>XSHUT_R</code></td><td>27</td><td>VL53L0X #2 XSHUT, with a 10 k&Omega; pulldown to GND</td></tr>
+<tr><td>Left sensor address</td><td><code>ADDR_L</code></td><td>0x30</td><td>assigned at boot; all three power up at 0x29</td></tr>
+<tr><td>Centre sensor address</td><td><code>ADDR_C</code></td><td>0x31</td><td>assigned at boot</td></tr>
+<tr><td>Right sensor address</td><td><code>ADDR_R</code></td><td>0x32</td><td>assigned at boot</td></tr>
+<tr><td>Reflex button</td><td><code>BUTTON</code></td><td>32</td><td>tactile switch, other terminal to GND; <code>INPUT_PULLUP</code>, pressed reads LOW</td></tr>
+<tr><td>I&sup2;S bit clock</td><td><code>I2S_BCK</code></td><td>26</td><td>PCM5102 BCK</td></tr>
+<tr><td>I&sup2;S word select</td><td><code>I2S_WS</code></td><td>25</td><td>PCM5102 LCK</td></tr>
+<tr><td>I&sup2;S data</td><td><code>I2S_DIN</code></td><td>22</td><td>PCM5102 DIN</td></tr>
+</table>
+
+<h2 id="tof">3 · The three VL53L0X sensors</h2>
+<div class="wrap">
+<svg viewBox="0 0 940 430" width="100%" role="img" aria-label="Three VL53L0X sensors on one I2C bus with separate XSHUT lines and 10 kilohm pulldowns">
+  <!-- ESP32 stub -->
+  <rect x="20" y="120" width="120" height="200" rx="10" fill="#1c2128" stroke="#58a6ff" stroke-width="2"/>
+  <text x="80" y="150" fill="#58a6ff" font-size="13" font-weight="700" text-anchor="middle">ESP32</text>
+  <g font-size="11" fill="#e6edf3">
+    <text x="132" y="180" text-anchor="end">21</text>
+    <text x="132" y="210" text-anchor="end">23</text>
+    <text x="132" y="240" text-anchor="end">13</text>
+    <text x="132" y="270" text-anchor="end">14</text>
+    <text x="132" y="300" text-anchor="end">27</text>
+  </g>
+  <text x="80" y="200" fill="#8b949e" font-size="10" text-anchor="middle">SDA</text>
+  <text x="80" y="230" fill="#8b949e" font-size="10" text-anchor="middle">SCL</text>
+  <text x="80" y="262" fill="#8b949e" font-size="10" text-anchor="middle">XSHUT</text>
+
+  <!-- three sensor columns -->
+  <g>
+    <!-- sensor 0 -->
+    <rect x="420" y="40" width="150" height="92" rx="8" fill="#1c2128" stroke="#58a6ff" stroke-width="2"/>
+    <text x="495" y="64" fill="#e6edf3" font-size="13" font-weight="700" text-anchor="middle">VL53L0X #0</text>
+    <text x="495" y="82" fill="#8b949e" font-size="11" text-anchor="middle">LEFT temple</text>
+    <text x="495" y="100" fill="#58a6ff" font-size="11.5" text-anchor="middle">address 0x30</text>
+    <text x="495" y="120" fill="#8b949e" font-size="10" text-anchor="middle">VIN GND SDA SCL XSHUT</text>
+    <!-- sensor 1 -->
+    <rect x="420" y="172" width="150" height="92" rx="8" fill="#1c2128" stroke="#58a6ff" stroke-width="2"/>
+    <text x="495" y="196" fill="#e6edf3" font-size="13" font-weight="700" text-anchor="middle">VL53L0X #1</text>
+    <text x="495" y="214" fill="#8b949e" font-size="11" text-anchor="middle">CENTRE, between eyes</text>
+    <text x="495" y="232" fill="#58a6ff" font-size="11.5" text-anchor="middle">address 0x31</text>
+    <text x="495" y="252" fill="#8b949e" font-size="10" text-anchor="middle">VIN GND SDA SCL XSHUT</text>
+    <!-- sensor 2 -->
+    <rect x="420" y="304" width="150" height="92" rx="8" fill="#1c2128" stroke="#58a6ff" stroke-width="2"/>
+    <text x="495" y="328" fill="#e6edf3" font-size="13" font-weight="700" text-anchor="middle">VL53L0X #2</text>
+    <text x="495" y="346" fill="#8b949e" font-size="11" text-anchor="middle">RIGHT temple</text>
+    <text x="495" y="364" fill="#58a6ff" font-size="11.5" text-anchor="middle">address 0x32</text>
+    <text x="495" y="384" fill="#8b949e" font-size="10" text-anchor="middle">VIN GND SDA SCL XSHUT</text>
+  </g>
+
+  <!-- I2C bus rails -->
+  <line x1="140" y1="176" x2="330" y2="176" stroke="#58a6ff" stroke-width="2.5"/>
+  <line x1="330" y1="76" x2="330" y2="340" stroke="#58a6ff" stroke-width="2.5"/>
+  <line x1="330" y1="76" x2="416" y2="76" stroke="#58a6ff" stroke-width="2.5"/>
+  <line x1="330" y1="208" x2="416" y2="208" stroke="#58a6ff" stroke-width="2.5"/>
+  <line x1="330" y1="340" x2="416" y2="340" stroke="#58a6ff" stroke-width="2.5"/>
+  <line x1="140" y1="206" x2="352" y2="206" stroke="#58a6ff" stroke-width="2.5"/>
+  <line x1="352" y1="96" x2="352" y2="360" stroke="#58a6ff" stroke-width="2.5"/>
+  <line x1="352" y1="96" x2="416" y2="96" stroke="#58a6ff" stroke-width="2.5"/>
+  <line x1="352" y1="228" x2="416" y2="228" stroke="#58a6ff" stroke-width="2.5"/>
+  <line x1="352" y1="360" x2="416" y2="360" stroke="#58a6ff" stroke-width="2.5"/>
+  <text x="341" y="404" fill="#58a6ff" font-size="11" text-anchor="middle">SDA 21 / SCL 23 at 400 kHz</text>
+  <text x="341" y="420" fill="#8b949e" font-size="10" text-anchor="middle">no external pull-ups: the breakout boards carry their own</text>
+
+  <!-- XSHUT lines, each separate -->
+  <line x1="140" y1="236" x2="600" y2="236" stroke="#58a6ff" stroke-width="1.8"/>
+  <line x1="140" y1="266" x2="614" y2="266" stroke="#58a6ff" stroke-width="1.8"/>
+  <line x1="140" y1="296" x2="628" y2="296" stroke="#58a6ff" stroke-width="1.8"/>
+  <path d="M 600 236 L 600 110 L 574 110" fill="none" stroke="#58a6ff" stroke-width="1.8"/>
+  <path d="M 614 266 L 614 242 L 574 242" fill="none" stroke="#58a6ff" stroke-width="1.8"/>
+  <path d="M 628 296 L 628 374 L 574 374" fill="none" stroke="#58a6ff" stroke-width="1.8"/>
+
+  <!-- 10k pulldowns -->
+  <g>
+    <line x1="640" y1="236" x2="660" y2="236" stroke="#8b949e" stroke-width="1.8"/>
+    <rect x="660" y="228" width="42" height="16" rx="3" fill="#21262d" stroke="#f0883e" stroke-width="1.6"/>
+    <text x="681" y="240" fill="#f0c674" font-size="10" text-anchor="middle">10 kΩ</text>
+    <line x1="702" y1="236" x2="726" y2="236" stroke="#8b949e" stroke-width="1.8"/>
+    <line x1="726" y1="222" x2="726" y2="250" stroke="#8b949e" stroke-width="2.5"/>
+
+    <line x1="640" y1="266" x2="660" y2="266" stroke="#8b949e" stroke-width="1.8"/>
+    <rect x="660" y="258" width="42" height="16" rx="3" fill="#21262d" stroke="#f0883e" stroke-width="1.6"/>
+    <text x="681" y="270" fill="#f0c674" font-size="10" text-anchor="middle">10 kΩ</text>
+    <line x1="702" y1="266" x2="726" y2="266" stroke="#8b949e" stroke-width="1.8"/>
+    <line x1="726" y1="252" x2="726" y2="280" stroke="#8b949e" stroke-width="2.5"/>
+
+    <line x1="640" y1="296" x2="660" y2="296" stroke="#8b949e" stroke-width="1.8"/>
+    <rect x="660" y="288" width="42" height="16" rx="3" fill="#21262d" stroke="#f0883e" stroke-width="1.6"/>
+    <text x="681" y="300" fill="#f0c674" font-size="10" text-anchor="middle">10 kΩ</text>
+    <line x1="702" y1="296" x2="726" y2="296" stroke="#8b949e" stroke-width="1.8"/>
+    <line x1="726" y1="282" x2="726" y2="310" stroke="#8b949e" stroke-width="2.5"/>
+  </g>
+  <text x="681" y="336" fill="#f0c674" font-size="11.5" text-anchor="middle" font-weight="700">to GND</text>
+  <text x="800" y="230" fill="#8b949e" font-size="10.5">XSHUT must read a definite</text>
+  <text x="800" y="246" fill="#8b949e" font-size="10.5">LOW at power-on. Floating</text>
+  <text x="800" y="262" fill="#8b949e" font-size="10.5">means two sensors wake at</text>
+  <text x="800" y="278" fill="#8b949e" font-size="10.5">once, both answer at 0x29,</text>
+  <text x="800" y="294" fill="#8b949e" font-size="10.5">and the bus locks up.</text>
+
+  <!-- power -->
+  <line x1="140" y1="140" x2="390" y2="140" stroke="#3fb950" stroke-width="2.5"/>
+  <line x1="390" y1="56" x2="390" y2="320" stroke="#3fb950" stroke-width="2.5"/>
+  <line x1="390" y1="56" x2="416" y2="56" stroke="#3fb950" stroke-width="2.5"/>
+  <line x1="390" y1="188" x2="416" y2="188" stroke="#3fb950" stroke-width="2.5"/>
+  <line x1="390" y1="320" x2="416" y2="320" stroke="#3fb950" stroke-width="2.5"/>
+  <text x="266" y="134" fill="#3fb950" font-size="11">3V3 from the DevKit (never 5 V)</text>
+  <line x1="140" y1="160" x2="374" y2="160" stroke="#8b949e" stroke-width="2.5"/>
+  <line x1="374" y1="66" x2="374" y2="330" stroke="#8b949e" stroke-width="2.5"/>
+  <line x1="374" y1="66" x2="416" y2="66" stroke="#8b949e" stroke-width="2.5"/>
+  <line x1="374" y1="198" x2="416" y2="198" stroke="#8b949e" stroke-width="2.5"/>
+  <line x1="374" y1="330" x2="416" y2="330" stroke="#8b949e" stroke-width="2.5"/>
+</svg>
+</div>
+
+<div class="ok">
+  <strong>Mounting.</strong> All three face forward. LEFT and RIGHT sit on the temples and CENTRE between the eyes, so a
+  hazard offset to one side is seen by the centre sensor and one flank sensor at once — that pair is what lets the
+  firmware choose which way to steer. Rated range is about 2 m; indoors, in real light, expect roughly 1.2 m.
+</div>
+
+<h2 id="address">4 · Why the addresses have to be assigned at boot</h2>
+<div class="wrap">
+<p>All three VL53L0X chips power up at the <strong>same</strong> factory address, <code>0x29</code>, and they forget any
+address you give them on every reset. Three devices on one bus answering one address is not a conflict the firmware can
+talk its way out of — the bus just locks. XSHUT is the way out: holding a sensor's XSHUT low keeps it off the bus
+entirely, so the ESP32 can wake them one at a time and give each a permanent address.</p>
+<table>
+<tr><th>Step</th><th>Firmware action</th><th>Bus state</th></tr>
+<tr><td>1</td><td>Drive XSHUT 13, 14 and 27 all LOW</td><td>All three sensors off the bus. Empty.</td></tr>
+<tr><td>2</td><td>XSHUT 13 HIGH, wait for boot</td><td>One device answers, at <code>0x29</code>.</td></tr>
+<tr><td>3</td><td>Re-address it to <code>0x30</code> → LEFT</td><td>One device answers, at <code>0x30</code>.</td></tr>
+<tr><td>4</td><td>XSHUT 14 HIGH, re-address to <code>0x31</code> → CENTRE</td><td><code>0x30</code> and <code>0x31</code>.</td></tr>
+<tr><td>5</td><td>XSHUT 27 HIGH, re-address to <code>0x32</code> → RIGHT</td><td>All three, distinct addresses.</td></tr>
+<tr><td>6</td><td>Each sensor is pinged; a failure sets <code>tofOk[i] = false</code></td><td>That channel reads <code>999</code> forever, never a guess.</td></tr>
+</table>
+<div class="bad">
+  <strong>Without the 10 k&Omega; pulldowns this sequence fails at step 2.</strong> A floating XSHUT can read high on its
+  own, so two sensors wake together and both answer at <code>0x29</code>. The serial log then shows more than one
+  <code>0x29</code> in the I&sup2;C scan, or no sensors at all.
+</div>
+</div>
+
+<h2 id="cam">5 · ESP32-CAM (AI Thinker) with OV2640</h2>
+<div class="wrap">
+<svg viewBox="0 0 940 400" width="100%" role="img" aria-label="ESP32-CAM AI Thinker board with OV2640 ribbon cable, bulk capacitors and flashing jumper">
+  <!-- cam board -->
+  <rect x="300" y="60" width="270" height="230" rx="10" fill="#1c2128" stroke="#f0883e" stroke-width="2.5"/>
+  <text x="435" y="90" fill="#f0883e" font-size="15" font-weight="700" text-anchor="middle">ESP32-CAM (AI Thinker)</text>
+  <text x="435" y="110" fill="#8b949e" font-size="11" text-anchor="middle">right-temple toolbox</text>
+  <!-- socket -->
+  <rect x="330" y="130" width="210" height="26" rx="4" fill="#21262d" stroke="#8b949e" stroke-width="1.6"/>
+  <text x="435" y="148" fill="#8b949e" font-size="11" text-anchor="middle">24-pin FPC socket (contacts face down)</text>
+  <!-- pins -->
+  <g font-size="11" fill="#e6edf3">
+    <text x="316" y="196" text-anchor="end">5V</text>
+    <text x="316" y="222" text-anchor="end">GND</text>
+    <text x="316" y="248" text-anchor="end">GPIO 0</text>
+    <text x="316" y="274" text-anchor="end">U0T</text>
+    <text x="316" y="298" text-anchor="end">U0R</text>
+  </g>
+  <g font-size="11" fill="#8b949e">
+    <text x="556" y="196">← 5 V from the shared rail, never 3V3</text>
+    <text x="556" y="222">← star ground</text>
+    <text x="556" y="248">→ GND only while flashing</text>
+    <text x="556" y="274">← USB-TTL RX (crossed)</text>
+    <text x="556" y="298">→ USB-TTL TX (crossed)</text>
+  </g>
+
+  <!-- bulk caps -->
+  <g>
+    <line x1="270" y1="190" x2="240" y2="190" stroke="#f85149" stroke-width="2.5"/>
+    <line x1="270" y1="216" x2="240" y2="216" stroke="#8b949e" stroke-width="2.5"/>
+    <line x1="240" y1="190" x2="240" y2="216" stroke="#8b949e" stroke-width="2"/>
+    <rect x="180" y="182" width="60" height="44" rx="6" fill="#21262d" stroke="#f0883e" stroke-width="1.8"/>
+    <text x="210" y="200" fill="#f0c674" font-size="11" text-anchor="middle" font-weight="700">470–</text>
+    <text x="210" y="216" fill="#f0c674" font-size="11" text-anchor="middle" font-weight="700">1000 µF</text>
+    <text x="210" y="244" fill="#8b949e" font-size="10.5" text-anchor="middle">≥6.3 V, across 5V/GND</text>
+    <text x="210" y="260" fill="#8b949e" font-size="10" text-anchor="middle">right at the board</text>
+  </g>
+
+  <!-- FPC to OV2640 -->
+  <path d="M 330 143 C 200 143, 170 100, 120 100" fill="none" stroke="#a371f7" stroke-width="7" opacity="0.55"/>
+  <rect x="30" y="70" width="100" height="60" rx="6" fill="#1c2128" stroke="#a371f7" stroke-width="2"/>
+  <text x="80" y="94" fill="#a371f7" font-size="12.5" font-weight="700" text-anchor="middle">OV2640</text>
+  <text x="80" y="112" fill="#8b949e" font-size="10.5" text-anchor="middle">2 MP</text>
+  <text x="80" y="152" fill="#8b949e" font-size="10.5" text-anchor="middle">75 mm · 24-pin</text>
+  <text x="80" y="168" fill="#8b949e" font-size="10.5" text-anchor="middle">0.5 mm FPC</text>
+
+  <!-- usb-ttl -->
+  <rect x="620" y="250" width="150" height="86" rx="8" fill="#1c2128" stroke="#8b949e" stroke-width="2"/>
+  <text x="695" y="274" fill="#8b949e" font-size="12.5" font-weight="700" text-anchor="middle">USB-TTL ADAPTER</text>
+  <text x="695" y="292" fill="#8b949e" font-size="10.5" text-anchor="middle">3.3 V logic</text>
+  <text x="695" y="308" fill="#8b949e" font-size="10.5" text-anchor="middle">for flashing only</text>
+  <text x="695" y="324" fill="#8b949e" font-size="10.5" text-anchor="middle">not part of the glasses</text>
+  <line x1="330" y1="270" x2="616" y2="280" stroke="#8b949e" stroke-width="1.8"/>
+  <line x1="330" y1="294" x2="616" y2="296" stroke="#8b949e" stroke-width="1.8"/>
+
+  <!-- flash jumper -->
+  <rect x="620" y="60" width="290" height="130" rx="8" fill="#3d0f12" stroke="#f85149" stroke-width="2"/>
+  <text x="765" y="86" fill="#f85149" font-size="13" font-weight="700" text-anchor="middle">FLASHING SEQUENCE</text>
+  <text x="636" y="110" fill="#e6edf3" font-size="11.5">1. GPIO 0 → GND (jumper)</text>
+  <text x="636" y="130" fill="#e6edf3" font-size="11.5">2. press RST</text>
+  <text x="636" y="150" fill="#e6edf3" font-size="11.5">3. upload at 115200</text>
+  <text x="636" y="170" fill="#e6edf3" font-size="11.5">4. REMOVE the GPIO 0 jumper</text>
+  <text x="636" y="188" fill="#e6edf3" font-size="11.5">5. press RST — it now runs</text>
+  <line x1="330" y1="244" x2="616" y2="150" stroke="#f85149" stroke-width="1.8" stroke-dasharray="5 4"/>
+  <text x="470" y="200" fill="#f85149" font-size="10.5" text-anchor="middle">only while flashing</text>
+
+  <text x="435" y="330" fill="#8b949e" font-size="11" text-anchor="middle">Board in Arduino IDE: "AI Thinker ESP32-CAM"</text>
+  <text x="435" y="350" fill="#8b949e" font-size="11" text-anchor="middle">QVGA, jpeg_quality 14, no SD card needed</text>
+  <text x="435" y="374" fill="#3fb950" font-size="11" text-anchor="middle">It has no USB socket of its own — the USB-TTL adapter is how it is programmed.</text>
+</svg>
+</div>
+
+<div class="warn">
+  <strong>The OV2640 pins are fixed by the AI Thinker board.</strong> They are not something to wire: the firmware
+  declares the factory mapping (<code>XCLK 0, SIOD 26, SIOC 27, Y2–Y9 on 5, 18, 19, 21, 34, 35, 36, 39, VSYNC 25,
+  HREF 23, PCLK 22, PWDN 32, RESET not wired</code>) and that must match the board you buy. A different ESP32-CAM
+  variant with a different mapping will not initialise the camera.
+</div>
+<div class="bad">
+  <strong>Upload order matters and the firmware will not tell you until it fails.</strong> Flash the main ESP32 first,
+  read the <code>MAIN MAC</code> it prints on the serial monitor, and put that value in
+  <code>BLINDSIGHT_MAIN_ESP_MAC</code> before flashing the camera. The sketch ships with the placeholder
+  <code>{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}</code>; ESP-NOW pairs by MAC, so with the placeholder left in place the
+  camera transmits frames that the main board rejects and no image ever arrives.
+</div>
+
+<h2 id="audio">6 · Audio out and the reflex button</h2>
+<div class="wrap">
+<table>
+<tr><th>Signal</th><th>ESP32 pin</th><th>Module pin</th><th>Note</th></tr>
+<tr><td>I&sup2;S bit clock</td><td>GPIO 26</td><td>PCM5102 BCK</td><td></td></tr>
+<tr><td>I&sup2;S word select</td><td>GPIO 25</td><td>PCM5102 LCK</td><td>the firmware calls it WS; the module labels it LCK</td></tr>
+<tr><td>I&sup2;S data</td><td>GPIO 22</td><td>PCM5102 DIN</td><td></td></tr>
+<tr><td>Power</td><td>3V3</td><td>PCM5102 VCC</td><td>3.3 V, not 5 V</td></tr>
+<tr><td>Ground</td><td>GND</td><td>PCM5102 GND</td><td>star ground</td></tr>
+<tr><td>System clock</td><td><em>not connected</em></td><td>PCM5102 SCK</td><td>left floating: the module locks to BCK internally</td></tr>
+<tr><td>Analogue out</td><td>—</td><td>PCM5102 L / R</td><td>to the small speaker; both channels carry the same mono clip</td></tr>
+<tr><td>Reflex button</td><td>GPIO 32</td><td>tactile switch → GND</td><td><code>INPUT_PULLUP</code>, so pressed reads LOW and no external resistor is needed</td></tr>
+</table>
+<div class="ok">
+  <strong>The speaker on the glasses is the safety-critical path.</strong> It works with no phone paired and no Wi-Fi.
+  The phone's earbuds are a second, relayed path. A button press is what triggers a spoken reading: a short press
+  (30 ms–3 s) speaks one reflex reading, and holding it for 3 s opens the Wi-Fi setup portal instead.
+</div>
+</div>
+
+<h2 id="power">7 · Power tree and the single star ground</h2>
+<div class="wrap">
+<svg viewBox="0 0 900 340" width="100%" role="img" aria-label="Power tree from one 5 volt rail with a single star ground">
+  <rect x="20" y="120" width="170" height="86" rx="10" fill="#1c2128" stroke="#f85149" stroke-width="2.5"/>
+  <text x="105" y="148" fill="#f85149" font-size="13.5" font-weight="700" text-anchor="middle">POWER BANK</text>
+  <text x="105" y="168" fill="#8b949e" font-size="11" text-anchor="middle">5 V · 2 A minimum</text>
+  <text x="105" y="186" fill="#8b949e" font-size="11" text-anchor="middle">in a pocket</text>
+
+  <line x1="190" y1="150" x2="300" y2="150" stroke="#f85149" stroke-width="4"/>
+  <text x="245" y="142" fill="#f85149" font-size="11" text-anchor="middle">braided</text>
+  <text x="245" y="170" fill="#8b949e" font-size="10" text-anchor="middle">USB-A → USB-C</text>
+
+  <!-- junction -->
+  <circle cx="300" cy="150" r="7" fill="#f85149"/>
+  <line x1="300" y1="150" x2="300" y2="60" stroke="#f85149" stroke-width="3"/>
+  <line x1="300" y1="150" x2="300" y2="250" stroke="#f85149" stroke-width="3"/>
+  <line x1="300" y1="60" x2="400" y2="60" stroke="#f85149" stroke-width="3"/>
+  <line x1="300" y1="250" x2="400" y2="250" stroke="#f85149" stroke-width="3"/>
+
+  <rect x="400" y="26" width="200" height="72" rx="8" fill="#1c2128" stroke="#58a6ff" stroke-width="2"/>
+  <text x="500" y="52" fill="#58a6ff" font-size="13" font-weight="700" text-anchor="middle">ESP32 DevKit V1</text>
+  <text x="500" y="72" fill="#8b949e" font-size="11" text-anchor="middle">5 V into its USB socket</text>
+  <text x="500" y="88" fill="#3fb950" font-size="11" text-anchor="middle">its 3V3 pin feeds the sensors</text>
+
+  <rect x="400" y="216" width="200" height="72" rx="8" fill="#1c2128" stroke="#f0883e" stroke-width="2"/>
+  <text x="500" y="242" fill="#f0883e" font-size="13" font-weight="700" text-anchor="middle">ESP32-CAM</text>
+  <text x="500" y="262" fill="#8b949e" font-size="11" text-anchor="middle">5 V direct, with bulk caps</text>
+  <text x="500" y="278" fill="#8b949e" font-size="11" text-anchor="middle">its own regulator makes 3V3</text>
+
+  <!-- 3v3 branch -->
+  <line x1="600" y1="80" x2="700" y2="80" stroke="#3fb950" stroke-width="2.5"/>
+  <rect x="700" y="46" width="180" height="72" rx="8" fill="#1c2128" stroke="#3fb950" stroke-width="2"/>
+  <text x="790" y="70" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="middle">3 × VL53L0X</text>
+  <text x="790" y="88" fill="#8b949e" font-size="11" text-anchor="middle">+ PCM5102</text>
+  <text x="790" y="105" fill="#8b949e" font-size="10.5" text-anchor="middle">≈60 mA total (design figure)</text>
+
+  <!-- ground star -->
+  <line x1="500" y1="98" x2="500" y2="150" stroke="#8b949e" stroke-width="2.5"/>
+  <line x1="500" y1="216" x2="500" y2="150" stroke="#8b949e" stroke-width="2.5"/>
+  <line x1="700" y1="118" x2="660" y2="150" stroke="#8b949e" stroke-width="2.5"/>
+  <circle cx="500" cy="150" r="8" fill="#8b949e"/>
+  <text x="500" y="178" fill="#8b949e" font-size="12" text-anchor="middle" font-weight="700">ONE STAR POINT</text>
+  <text x="500" y="196" fill="#8b949e" font-size="10.5" text-anchor="middle">every module's GND returns here</text>
+
+  <text x="105" y="250" fill="#8b949e" font-size="11">Peak draw ≈ 0.7 A: the camera's</text>
+  <text x="105" y="268" fill="#8b949e" font-size="11">Wi-Fi transmit bursts dominate.</text>
+  <text x="105" y="290" fill="#8b949e" font-size="11">≥24 AWG throughout.</text>
+</svg>
+</div>
+<div class="bad">
+  <strong>Never split the ground.</strong> Two ground paths with current flowing in both creates a voltage difference
+  between them, and I&sup2;C is measured against ground. The symptom is not a wiring error you can see: ranges arrive
+  wrong or intermittently, or a sensor drops off the bus under load — exactly when the camera transmits.
+</div>
+
+<h2 id="espnow">8 · ESP-NOW image contract</h2>
+<div class="wrap">
+<table>
+<tr><th>Field</th><th>Value</th><th>Where it comes from</th></tr>
+<tr><td>Transport</td><td>ESP-NOW, camera → main ESP32 only</td><td>no Wi-Fi association needed for this hop</td></tr>
+<tr><td>Magic</td><td><code>0xB517</code></td><td>a packet without it is dropped, not parsed</td></tr>
+<tr><td>Chunk size</td><td>220 bytes</td><td><code>constexpr size_t CHUNK = 220</code>, identical in both sketches</td></tr>
+<tr><td>Max image</td><td>66 000 bytes</td><td><code>MAX_JPEG = 66000</code></td></tr>
+<tr><td>Packet</td><td><code>ImagePacket{magic, imageId, index, count, bytes, checksum, data[220]}</code></td><td><code>__attribute__((packed))</code>, same layout both ends</td></tr>
+<tr><td>Frame</td><td>QVGA, JPEG quality 14</td><td><code>FRAMESIZE_QVGA</code>, <code>jpeg_quality = 14</code></td></tr>
+<tr><td>Sanity limit</td><td>a frame claiming <code>count &gt; 300</code> chunks is rejected</td><td>stops a corrupt header making the receiver wait forever</td></tr>
+<tr><td>Redundancy</td><td>each packet is sent twice, 4 ms apart</td><td>ESP-NOW is unacknowledged, so this is the retry</td></tr>
+<tr><td>Stall timeout</td><td><code>FRAME_STALL_TIMEOUT_MS = 3000</code></td><td>if an image stops arriving the main board says so instead of showing a stale frame</td></tr>
+<tr><td>Filter</td><td>the main board accepts chunks only from the camera's MAC in <code>secrets.h</code></td><td>any other ESP-NOW sender on the channel is ignored</td></tr>
+</table>
+<div class="warn">
+  Wi-Fi credentials are not baked into the camera sketch. It joins the venue network through its own captive portal,
+  SSID <code>BlindSight-Cam-Setup</code> — separate from the main board's <code>BlindSight-Setup</code> — and stores
+  them in ESP32 NVS across reboots.
+</div>
+</div>
+
+<h2 id="ble">9 · BLE contract to the Android phone</h2>
+<div class="wrap">
+<p>The Nordic UART Service layout. These values are identical in the firmware and in
+<code>app/src/main/java/com/example/service/GlassesBleClient.kt</code>, which is what makes the glasses-and-phone link
+real rather than intended.</p>
+<table>
+<tr><th>Item</th><th>Value</th></tr>
+<tr><td>Advertised name</td><td><code>BlindSight-Glasses</code></td></tr>
+<tr><td>Service UUID</td><td><code>6e400001-b5a3-f393-e0a9-e50e24dcca9e</code></td></tr>
+<tr><td>RX (phone → glasses)</td><td><code>6e400002-b5a3-f393-e0a9-e50e24dcca9e</code></td></tr>
+<tr><td>TX (glasses → phone, notify)</td><td><code>6e400003-b5a3-f393-e0a9-e50e24dcca9e</code></td></tr>
+<tr><td>Client characteristic descriptor</td><td><code>2902</code></td></tr>
+<tr><td>Negotiated MTU</td><td>517 bytes</td></tr>
+<tr><td>Practical range</td><td>≈10 m indoors</td></tr>
+<tr><td>Battery level</td><td><strong>not reported.</strong> The glasses have no fuel gauge and no battery characteristic, so nothing can state their charge. Firmware writes are bounds-checked against the negotiated MTU.</td></tr>
+</table>
+<div class="ok">
+  <strong>Who speaks.</strong> The glasses read the three lasers locally and notify the phone. The phone speaks into the
+  earbuds. The glasses' own speaker is the path that does not depend on the phone being connected at all.
+</div>
+</div>
+
+<h2 id="pi">10 · Raspberry Pi gateway</h2>
+<div class="wrap">
+<svg viewBox="0 0 940 420" width="100%" role="img" aria-label="Raspberry Pi gateway connections and the software that runs on it">
+  <!-- pi -->
+  <rect x="330" y="60" width="280" height="200" rx="12" fill="#1c2128" stroke="#f85149" stroke-width="2.5"/>
+  <text x="470" y="90" fill="#f85149" font-size="15" font-weight="700" text-anchor="middle">RASPBERRY PI 3B+</text>
+  <text x="470" y="110" fill="#8b949e" font-size="11" text-anchor="middle">edge-vision gateway</text>
+  <line x1="352" y1="122" x2="588" y2="122" stroke="#30363d" stroke-width="1"/>
+  <text x="352" y="144" fill="#e6edf3" font-size="11.5">edge_server/server.py · Flask</text>
+  <text x="352" y="164" fill="#e6edf3" font-size="11.5">binds 0.0.0.0:5000 · 19 routes</text>
+  <text x="352" y="184" fill="#e6edf3" font-size="11.5">YOLOv8n ONNX ≈ 1.5 s per frame</text>
+  <text x="352" y="204" fill="#e6edf3" font-size="11.5">Open.Jarvis voice engine</text>
+  <text x="352" y="224" fill="#e6edf3" font-size="11.5">systemd: blindsight-voice.service</text>
+  <text x="352" y="244" fill="#f85149" font-size="11.5">holds the GROQ_API_KEY</text>
+
+  <!-- camera -->
+  <rect x="680" y="70" width="170" height="74" rx="8" fill="#1c2128" stroke="#f0883e" stroke-width="2"/>
+  <text x="765" y="96" fill="#f0883e" font-size="12.5" font-weight="700" text-anchor="middle">Pi CAMERA MODULE</text>
+  <text x="765" y="114" fill="#8b949e" font-size="10.5" text-anchor="middle">CSI ribbon, 15-pin</text>
+  <text x="765" y="130" fill="#8b949e" font-size="10.5" text-anchor="middle">one way, keyed — will not</text>
+  <text x="765" y="144" fill="#8b949e" font-size="10.5" text-anchor="middle">force into the socket</text>
+  <line x1="610" y1="107" x2="676" y2="107" stroke="#f0883e" stroke-width="3"/>
+
+  <!-- power -->
+  <rect x="90" y="70" width="170" height="74" rx="8" fill="#1c2128" stroke="#f85149" stroke-width="2"/>
+  <text x="175" y="96" fill="#f85149" font-size="12.5" font-weight="700" text-anchor="middle">5 V / 2.5 A SUPPLY</text>
+  <text x="175" y="114" fill="#8b949e" font-size="10.5" text-anchor="middle">official Pi supply, micro-USB</text>
+  <text x="175" y="130" fill="#8b949e" font-size="10.5" text-anchor="middle">a phone charger will brown out</text>
+  <text x="175" y="144" fill="#8b949e" font-size="10.5" text-anchor="middle">under camera + model load</text>
+  <line x1="260" y1="107" x2="326" y2="107" stroke="#f85149" stroke-width="3"/>
+
+  <!-- speaker/mic -->
+  <rect x="90" y="180" width="170" height="74" rx="8" fill="#1c2128" stroke="#d2a8ff" stroke-width="2"/>
+  <text x="175" y="206" fill="#d2a8ff" font-size="12.5" font-weight="700" text-anchor="middle">USB MIC / SPEAKER</text>
+  <text x="175" y="224" fill="#8b949e" font-size="10.5" text-anchor="middle">for the gateway's own voice</text>
+  <text x="175" y="240" fill="#8b949e" font-size="10.5" text-anchor="middle">session, not for the glasses</text>
+  <line x1="260" y1="217" x2="326" y2="217" stroke="#d2a8ff" stroke-width="3"/>
+
+  <!-- network -->
+  <rect x="330" y="300" width="280" height="86" rx="10" fill="#1c2128" stroke="#a371f7" stroke-width="2.5"/>
+  <text x="470" y="326" fill="#a371f7" font-size="13" font-weight="700" text-anchor="middle">HOME WI-Fi ROUTER</text>
+  <text x="470" y="346" fill="#8b949e" font-size="11" text-anchor="middle">Ethernet or Wi-Fi to the Pi</text>
+  <text x="470" y="364" fill="#8b949e" font-size="11" text-anchor="middle">glasses, phone and Pi on one network</text>
+  <line x1="470" y1="260" x2="470" y2="296" stroke="#a371f7" stroke-width="3"/>
+
+  <rect x="680" y="300" width="170" height="86" rx="10" fill="#1c2128" stroke="#3fb950" stroke-width="2"/>
+  <text x="765" y="326" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="middle">ANDROID PHONE</text>
+  <text x="765" y="344" fill="#8b949e" font-size="10.5" text-anchor="middle">default gateway</text>
+  <text x="765" y="360" fill="#8b949e" font-size="10.5" text-anchor="middle">http://192.168.4.1:5000</text>
+  <text x="765" y="376" fill="#8b949e" font-size="10.5" text-anchor="middle">saved in its settings</text>
+  <line x1="610" y1="343" x2="676" y2="343" stroke="#a371f7" stroke-width="3"/>
+
+  <rect x="90" y="300" width="170" height="86" rx="10" fill="#1c2128" stroke="#8b949e" stroke-width="2"/>
+  <text x="175" y="326" fill="#8b949e" font-size="12.5" font-weight="700" text-anchor="middle">INTERNET</text>
+  <text x="175" y="344" fill="#8b949e" font-size="10.5" text-anchor="middle">Groq, for the language model</text>
+  <text x="175" y="360" fill="#8b949e" font-size="10.5" text-anchor="middle">reached with the Pi's key only;</text>
+  <text x="175" y="376" fill="#8b949e" font-size="10.5" text-anchor="middle">optional — local models work offline</text>
+  <line x1="326" y1="343" x2="264" y2="343" stroke="#8b949e" stroke-width="3"/>
+</svg>
+</div>
+
+<h3>What the Pi actually runs</h3>
+<table>
+<tr><th>Layer</th><th>File / fact</th></tr>
+<tr><td>Web framework</td><td><code>edge_server/server.py</code>, Flask, 19 routes including <code>/health</code>, <code>/analyse</code>, <code>/api/llm</code>, <code>/api/transcribe</code></td></tr>
+<tr><td>How it starts</td><td><code>blindsight-voice.service</code> → <code>gunicorn --workers 1 --threads 8 --timeout 120 wsgi:app</code>, via <code>edge_server/wsgi.py</code>. <strong>One worker is not a default to raise:</strong> the gateway keeps the last vision description, the frame timestamp, <code>MIC_LOCK</code>, <code>ASSISTANT_LOCK</code> and the hourly sweeper thread in process memory, so several workers each get their own copy and the locks stop locking. Threads share it. <code>python server.py</code> still works for a bench test and runs Flask's own development server.</td></tr>
+<tr><td>Sandboxing</td><td>the unit sets <code>NoNewPrivileges=true</code> and <code>PrivateTmp=true</code>. It has no <code>EnvironmentFile=</code>, so the key comes from <code>.env</code> loaded by the process.</td></tr>
+<tr><td>Configuration</td><td><code>edge_server/.env</code>, copied from <code>edge_server/.env.example</code>. Loaded via <code>python-dotenv</code>; the import is wrapped in <code>except ImportError: pass</code>, so a Pi installed without requirements silently reads no config.</td></tr>
+<tr><td>Detection model</td><td>YOLOv8n as ONNX, run in a sandboxed subprocess, <code>edge_server/models/yolov8n.onnx</code></td></tr>
+<tr><td>Voice engine</td><td><code>edge_server/jarvis_voice.py</code>, which puts <code>Open.Jarvis/</code> on <code>sys.path</code>; <code>faster-whisper</code>, <code>piper-tts</code>, espeak</td></tr>
+<tr><td>Local models</td><td><code>edge_server/setup_local_ai.sh</code> installs Ollama and downloads the svara-tts GGUF. It generates no certificate and opens no TLS port.</td></tr>
+<tr><td>Limits</td><td>upload ceiling 12 MB; prompt 4000 chars; system prompt 12000 chars; per-request media swept hourly</td></tr>
+</table>
+
+<div class="bad">
+  <strong>The gateway is open by default and there is still no TLS.</strong>
+  <code>server.py</code> binds plain HTTP on <code>0.0.0.0:5000</code> with no <code>ssl_context</code>, and no
+  certificate code exists anywhere in the repository. Left unconfigured, any device that can reach the Pi can call
+  every route, spend the Groq key it holds, and read the frames it keeps. It prints which protections are active on
+  every boot, so leaving them off is a choice someone made rather than a default nobody noticed.
+  <br /><br />
+  Two protections are implemented and <strong>off unless you set them</strong>, so upgrading cannot break a working
+  install. <code>BLINDSIGHT_API_TOKEN</code> puts a bearer token on the ten routes that spend money or expose
+  something private — <code>/api/chat</code>, <code>/api/llm</code>, <code>/api/transcribe</code>,
+  <code>/api/voice</code>, <code>/api/listen</code>, <code>/api/tts</code>, <code>/api/upload-frame</code>,
+  <code>/api/latest-frame</code>, <code>/latest_frame</code> and <code>/analyse</code> — while <code>/health</code>
+  stays open so a status check can tell "offline" from "wrong token".
+  <code>BLINDSIGHT_CHAT_RATE_LIMIT</code> caps POSTs per minute per address and answers 429 with a
+  <code>Retry-After</code> header; GETs are exempt, because the camera view polls
+  <code>/api/latest-frame</code> about 50 times a minute. Both variables were documented in
+  <code>.env.example</code> for a long time and read by nothing, which is worse than absent: copying the template
+  implied protection that did not exist. CI now fails if a documented variable is not read, and fails if either of
+  these is listed while unenforced or enforced while undocumented.
+  <br /><br />
+  <strong>Read this before enabling the token.</strong> The web app can send one — save it in the edge camera modal
+  beside the address. The Android app has the code to send one but no settings field to put it in, so with a token
+  set the phone stops reaching the protected routes and falls back to its offline answers. Do not enable it on an
+  install that depends on the phone. And a token is not encryption: it still travels in clear text over the LAN.
+</div>
+<div class="warn">
+  <strong>Two consequences that come from browser rules, not from our code.</strong> A phone browser exposes microphone
+  and camera only in a <em>secure context</em> — <code>localhost</code> or HTTPS — so over
+  <code>http://&lt;Pi-IP&gt;:5000</code> a web visitor cannot record speech or capture a frame at all; text queries
+  still work. And an HTTPS page may not call an HTTP origin, so the Vercel-hosted PWA cannot reach a home gateway until
+  the gateway serves HTTPS. The Android app is unaffected: <code>usesCleartextTraffic="true"</code>.
+</div>
+
+<h2 id="timing">11 · Firmware timing and distance constants</h2>
+<div class="wrap">
+<p>All read from the sketches, not estimated.</p>
+<table>
+<tr><th>Constant</th><th>Value</th><th>Effect</th></tr>
+<tr><td><code>TOF_BUDGET_US</code></td><td>33 000</td><td>≈30 ranges per second per sensor — the cadence the reflex decisions run at</td></tr>
+<tr><td><code>TOF_TIMEOUT_MS</code></td><td>500</td><td>a sensor that does not answer in time reads <code>999</code>, never a made-up distance</td></tr>
+<tr><td><code>WIFI_CONNECT_TIMEOUT_MS</code></td><td>8 000</td><td>bounded saved-network attempt, so <code>setup()</code> cannot block forever</td></tr>
+<tr><td><code>SERVER_PROBE_TIMEOUT_MS</code></td><td>2 000</td><td>per <code>/health</code> probe</td></tr>
+<tr><td><code>HTTP_TIMEOUT_MS</code></td><td>60 000</td><td>generous, because a YOLOv8n frame on a Pi takes about 1.5 s and a cloud answer longer</td></tr>
+<tr><td><code>FRAME_STALL_TIMEOUT_MS</code></td><td>3 000</td><td>a stalled image is reported rather than shown as current</td></tr>
+<tr><td><code>WIFI_RETRY_INTERVAL_MS</code></td><td>30 000</td><td>background reconnect cadence</td></tr>
+<tr><td><code>PORTAL_TIMEOUT_S</code></td><td>180</td><td>the setup portal closes itself after 3 minutes</td></tr>
+<tr><td><code>BUTTON_HOLD_PORTAL_MS</code></td><td>3 000</td><td>hold the reflex button 3 s to reopen it</td></tr>
+<tr><td><code>MAGIC</code> / <code>CHUNK</code> / <code>MAX_JPEG</code></td><td><code>0xB517</code> / 220 / 66 000</td><td>ESP-NOW framing, identical in both sketches</td></tr>
+</table>
+
+<h3>Reflex distance bands</h3>
+<table>
+<tr><th>Nearest reading</th><th>Spoken clip</th><th>Meaning</th></tr>
+<tr><td>under 25 cm</td><td><code>stop.wav</code></td><td>"Stop. Obstacle very close ahead."</td></tr>
+<tr><td>25 – 45 cm</td><td><code>left.wav</code> or <code>right.wav</code></td><td>steer to the named side</td></tr>
+<tr><td>45 – 100 cm</td><td><code>careful.wav</code></td><td>"Object ahead. Proceed carefully."</td></tr>
+<tr><td>100 cm or more, or no hazard</td><td><code>clear.wav</code></td><td>"Path clear."</td></tr>
+</table>
+
+<h3>Every clip, and exactly what it says</h3>
+<p>These strings are not prose. <code>tools/verify_wav.py</code> holds the same text in its
+<code>EXPECTED_TEXT</code> table and CI verifies each generated clip against it — by format, spectrum and a duration
+floor derived from how long the words take to say. A clip that does not contain its phrase fails the build.</p>
+<table>
+<tr><th>Clip</th><th>Exact spoken text</th><th>Used when</th></tr>
+<tr><td><code>stop.wav</code></td><td>Stop. Obstacle very close ahead.</td><td>anything under 25 cm</td></tr>
+<tr><td><code>left.wav</code></td><td>Obstacle ahead. Move left.</td><td>the left side is the way round</td></tr>
+<tr><td><code>right.wav</code></td><td>Obstacle ahead. Move right.</td><td>the right side is the way round</td></tr>
+<tr><td><code>careful.wav</code></td><td>Object ahead. Proceed carefully.</td><td>a hazard at 45–100 cm</td></tr>
+<tr><td><code>clear.wav</code></td><td>Path clear.</td><td>nothing nearer than about a metre</td></tr>
+<tr><td><code>analysing.wav</code></td><td>Analysing</td><td>a scene description is being fetched, so the wait is announced rather than silent</td></tr>
+</table>
+<div class="warn">
+  <strong>A clip names the direction to move to, never the side the hazard is on.</strong> A hazard near the left plays
+  <code>right.wav</code>. All four decision tiers in the repository agree on this, and
+  <code>tools/verify_wav.py</code> pins the exact expected text of every clip in CI. Inverting it would tell a blind
+  pedestrian to step into the obstacle.
+</div>
+<div class="ok">
+  <strong>A failed sensor is never reported as a clear path.</strong> <code>readCm(i)</code> returns <code>999</code> when
+  <code>tofOk[i]</code> is false or the read timed out, and the decision logic treats an unavailable channel as
+  unavailable rather than as distant.
+</div>
+</div>
+
+<h2 id="checklist">12 · Pre-power checklist</h2>
+<div class="wrap">
+<ol>
+  <li>Multimeter on continuity: the 5 V rail reaches every 5 V pin, and the star ground reaches every GND.</li>
+  <li>Continuity between 5 V and GND anywhere on the build must read <strong>open</strong>. If it beeps, stop.</li>
+  <li>Confirm each XSHUT line has its 10 k&Omega; pulldown fitted to GND.</li>
+  <li>Confirm the OV2640 FPC contacts face the right way and the socket latch is closed.</li>
+  <li>Confirm the bulk capacitors are across the ESP32-CAM's 5 V and GND, as close to the board as the leads allow, with the polarity right.</li>
+  <li>Power up and watch the serial monitor. The I&sup2;C scan must show <strong>exactly one</strong> <code>0x29</code> while a single sensor is manually woken, then report each as <code>online at 0x30</code>, <code>0x31</code>, <code>0x32</code>.</li>
+  <li>More than one <code>0x29</code> at once means a floating XSHUT. Fix the pulldown before going further.</li>
+  <li>Press the button once with nothing in front of the glasses: expect a spoken reading, not silence and not a portal.</li>
+  <li>Hand about 20 cm from the centre sensor: expect "Stop. Obstacle very close ahead."</li>
+  <li>About 35 cm with a hand offset to one side: expect a steer clip naming the <em>open</em> side.</li>
+  <li>About 2 m, clear: expect "Path clear."</li>
+  <li>Hold the button 3 s: the Wi-Fi setup portal should open as <code>BlindSight-Setup</code>.</li>
+</ol>
+<div class="warn">
+  Steps 8–12 are the acceptance test for the safety path. They have not been run, because the glasses have not been
+  built. Treat this list as the plan for the first assembly, not as a record of a passed test.
+</div>
+</div>
+
+<h2>Related files</h2>
+<div class="wrap"><ul>
+  <li><code>docs/hardware/GLASSES_V1_PIN_CHART.md</code> — the same pin data in table form; this page is drawn from it and from the sketches.</li>
+  <li><code>firmware/esp32_glasses/BlindSight_Glasses.ino</code> — canonical main-board firmware.</li>
+  <li><code>firmware/esp32_cam/BlindSight_Camera.ino</code> — canonical camera firmware.</li>
+  <li><code>firmware/FIRMWARE_VARIANTS.md</code> — one <code>.ino</code> per board; <code>src/main.cpp</code> files are one-line includes so there is a single source of truth.</li>
+  <li><code>edge_server/</code> — the Pi gateway, its requirements, systemd unit and setup script.</li>
+  <li><code>docs/hardware/Blindsight_Wiring_Diagram_v2.html</code> — the earlier HC-SR04 cane. Different hardware: ultrasonic, not laser, and a different board.</li>
+</ul></div>
+
+</body>
+</html>

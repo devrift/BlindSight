@@ -3,6 +3,12 @@
 > Applies to the **glasses** build only (3× VL53L0X + toolbox). The cane build
 > keeps using `PIN_CONNECTION_CHART.md` + `WIRING_V2_BUCK_AND_TTL.md`; nothing
 > there changes. Firmware for this chart: `firmware/esp32_glasses/`.
+>
+> **Drawn version:** `BlindSight_Glasses_Circuit_v3.html` in this same folder —
+> the same pins as schematics, plus the power tree, the ESP32-CAM flashing order,
+> the BLE and ESP-NOW contracts, the Raspberry Pi gateway and a pre-power
+> checklist. `tools/check_hardware_docs.py` runs in CI and fails the build if this
+> chart, that diagram and the firmware stop agreeing about a pin number.
 
 ## Overview (matches the design render)
 

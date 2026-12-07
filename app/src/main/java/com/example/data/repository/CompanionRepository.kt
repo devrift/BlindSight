@@ -142,6 +142,18 @@ class CompanionRepository(private val context: Context) {
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("User-Agent", "BlindSight-Android/1.7")
+            // The gateway can require a token. Sent only when one is set, so an open
+            // gateway behaves exactly as before and an existing install is unaffected.
+            //
+            // Attached HERE ONLY, deliberately. Two other call sites in this file post
+            // straight to api.groq.com and would send the gateway's token to a third
+            // party, and fetchLatestHardwareFrame scans arbitrary LAN hosts such as
+            // 192.168.4.2/capture, which would hand it to whoever answers. This is the
+            // one function whose base URL is the configured gateway.
+            val gatewayToken = getGatewayToken()
+            if (gatewayToken.isNotEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer $gatewayToken")
+            }
             conn.connectTimeout = 4000
             conn.readTimeout = readTimeoutMs
             conn.doOutput = true
@@ -149,9 +161,15 @@ class CompanionRepository(private val context: Context) {
             if (conn.responseCode == 200) {
                 conn.inputStream.bufferedReader().use { it.readText() }
             } else {
-                // A 503 here means the gateway has no key of its own. Worth a log
-                // line and nothing more: the caller has offline answers.
-                Log.w("CompanionRepository", "Gateway $path answered HTTP ${conn.responseCode}")
+                // A 503 here means the gateway has no key of its own. A 401 means it
+                // is protecting itself and this app has no token to offer. Both are
+                // worth a log line and nothing more: the caller has offline answers,
+                // and those say they are offline.
+                if (conn.responseCode == 401) {
+                    Log.w("CompanionRepository", "Gateway $path needs a token this app does not have; using offline answers")
+                } else {
+                    Log.w("CompanionRepository", "Gateway $path answered HTTP ${conn.responseCode}")
+                }
                 null
             }
         } catch (e: Exception) {
@@ -199,6 +217,32 @@ class CompanionRepository(private val context: Context) {
     fun setGatewayUrl(url: String) {
         val cleaned = url.trim().trimEnd('/')
         prefs.edit().putString("gateway_url", cleaned).apply()
+    }
+
+    /**
+     * The gateway's optional BLINDSIGHT_API_TOKEN. Empty means the gateway is open,
+     * which is its default.
+     *
+     * Filtered through the same placeholder set as the model keys: a template value
+     * like "none" sent as a bearer token comes back 401 and reads as a broken
+     * gateway rather than as an unconfigured one.
+     *
+     * There is no settings field for this yet. SettingsDialog offers a preset button
+     * for the address and no editable text input anywhere, so adding one is a UI
+     * change rather than a wiring change, and it is not something to guess at blind.
+     * Until it exists, turning the token on at the gateway stops this app reaching
+     * the protected routes and it falls back to its offline answers - which is why
+     * the gateway's own startup warning and docs say not to enable it on a phone
+     * install.
+     */
+    fun getGatewayToken(): String {
+        val saved = prefs.getString("gateway_token", "")?.trim() ?: ""
+        val placeholders = setOf("", "none", "default")
+        return if (saved.lowercase() in placeholders) "" else saved
+    }
+
+    fun setGatewayToken(token: String) {
+        prefs.edit().putString("gateway_token", token.trim()).apply()
     }
 
     fun buildCandidateEndpoints(rawInput: String): List<String> {

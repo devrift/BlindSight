@@ -61,6 +61,15 @@ jobs:
           python -m pip install flask
           python tools/test_edge_server.py
 
+      # A wiring diagram is the one artefact here that someone builds from without
+      # ever running the code, and the glasses it describes have never been
+      # assembled - so a wrong pin is not a drift a test run catches later, it is
+      # the instruction that gets soldered. This compares the diagram's pin table
+      # and quoted constants against the #defines in the sketches and the clip text
+      # pinned by verify_wav.py. Stdlib only, so it needs no extra install.
+      - name: Hardware documents match the firmware
+        run: python tools/check_hardware_docs.py
+
       - name: Voice clip format (skips when clips are not generated)
         run: python tools/verify_wav.py || echo "::warning::LittleFS clips not generated; offline fallback is silent until tools/generate_clips.py runs"
 

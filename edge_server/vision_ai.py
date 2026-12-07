@@ -56,10 +56,23 @@ class Detection:
 
 
 def get_model_path() -> Path | None:
-    env_override = os.getenv("BLINDSIGHT_MODEL_PATH")
-    if env_override:
-        p = Path(env_override)
-        return p if p.is_file() else None
+    """Locate the ONNX model, preferring an explicit override when it is usable.
+
+    The override used to be all-or-nothing: any truthy BLINDSIGHT_MODEL_PATH was
+    taken as a literal path and a miss returned None immediately, skipping the
+    candidate search below. Since .env.example shipped `BLINDSIGHT_MODEL_PATH=default`
+    for a long time, copying the template meant object detection was silently off -
+    no exception, no log line, just a gateway that never saw anything. A wrong
+    override is now a warning plus the normal search, because a gateway that can
+    still detect is better than one that quietly cannot.
+    """
+    env_override = (os.getenv("BLINDSIGHT_MODEL_PATH") or "").strip()
+    if env_override and env_override.lower() not in ("none", "default"):
+        p = Path(env_override).expanduser()
+        if p.is_file():
+            return p
+        print(f"[vision_ai] BLINDSIGHT_MODEL_PATH={env_override!r} is not a file; "
+              f"falling back to the built-in search.", flush=True)
 
     server_dir = Path(__file__).resolve().parent
     root_dir = server_dir.parent

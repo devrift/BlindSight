@@ -7,6 +7,13 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  # Manual trigger, so a publish can be retried without inventing a commit.
+  # This was missing when a main run was cancelled by hand mid-build: the
+  # publish step never ran, GitHub then refused to re-run the cancelled run
+  # ("cannot be rerun; its workflow file may be broken", because the workflow
+  # had been edited since), and the only way left to publish was to push
+  # something else to main. Run this against main to publish the current tree.
+  workflow_dispatch:
 
 jobs:
   apk:
@@ -105,7 +112,9 @@ jobs:
       # Skipped when the app/ sources are unchanged (hash comparison), so a
       # web-only or docs-only merge does not add another 23 MB blob to history.
       - name: Publish APK and version.json on main
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: >-
+          github.ref == 'refs/heads/main'
+          && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: |
           set -e
           # Skip the publish when the app sources are unchanged, so docs-only

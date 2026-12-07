@@ -373,7 +373,7 @@ grouped by concern; each message cites the audit IDs it closes.
 | B4 | fixed (not compiled) | `audioPathFromReply()` ported into `.ino` and the PS1 sketch |
 | B5 | **partial** | `data/generate_clips.sh` + `tools/verify_wav.py` + `.gitignore` negation + docs. **Clips were NOT generated: no `espeak-ng` in this sandbox.** The offline fallback is still silent on a fresh clone until the one-command generator runs. |
 | B6 | fixed (not compiled) | 20 s bounded Wi-Fi wait in all five places; `loop()` always runs |
-| C1 | fixed (not run) | unit repointed at `edge_server/`, `Wants=network-online.target`, gunicorn, hardening. **No systemd/Pi here to execute it.** |
+| C1 | fixed (not run) | The unit points at `edge_server/`, carries `Wants=network-online.target`, `NoNewPrivileges=true`, `PrivateTmp=true`, and now starts `gunicorn --workers 1 --threads 8 --timeout 120 wsgi:app` with `EnvironmentFile=-…/edge_server/.env`. The gunicorn entry recorded here had never actually been in the file — `git log -S gunicorn` on it was empty — so it was written for this. `--workers 1` is a correctness requirement, not tuning: the gateway keeps `MIC_LOCK`, `ASSISTANT_LOCK`, the frame timestamp and the sweeper thread in process memory. `edge_server/wsgi.py` starts the wake-word microphone listener, which previously lived only in `server.py`'s `__main__` block that gunicorn never executes. **No systemd/Pi here to execute it.** |
 | C2 | fixed | `blindsight/` deleted |
 | C3 | fixed | `channels` clamped to [1,2] in all copies |
 | C4 | fixed | `HTTP_TIMEOUT_MS = 60000` in all copies |
@@ -384,7 +384,7 @@ grouped by concern; each message cites the audit IDs it closes.
 | C9 | fixed (not browser-verified) | `scope: '/'` + `Service-Worker-Allowed: /` route; precache now reachable |
 | C10 | fixed | `respondWith` always resolves to a `Response` |
 | C11 | fixed | TTL sweeper thread + `sweep_runtime()`; tests |
-| C12 | fixed (not deployed) | `BLINDSIGHT_API_TOKEN` bearer auth + rate limit + gunicorn entry; loud startup warning |
+| C12 | fixed (opt-in; Android UI pending) | `enforce_access_policy()` in `server.py` implements both: a bearer token on the ten routes that spend money or expose a frame, checked with `hmac.compare_digest`, and a per-address POST limit answering 429 with `Retry-After`. Both are **off unless set**, so an upgrade cannot break a working install, and `/health` reports `auth_required` and `rate_limit_per_minute` so a caller can explain a 401 instead of guessing. The control had genuinely been lost when the gateway was re-expressed — nothing read either variable, and both templates went on advertising them, so copying one implied protection that did not exist. The web app sends a token from the edge camera modal; `postToGateway` sends one on Android but `SettingsDialog` has no text input to set it, so enabling auth drops the phone to its offline answers. That gap is recorded in Appendix E rather than papered over. Still no TLS, so a token crosses the LAN in clear text. |
 | D1–D13 | fixed | see commits; D12 claims corrected, D7 untracked |
 
 ## New bugs found while fixing (not in the original audit)

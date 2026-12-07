@@ -11,6 +11,7 @@ Integrates:
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import os
 import sys
@@ -168,6 +169,118 @@ def add_cors_headers(response):
     return response
 
 
+# ------------------------------------------------------- optional access policy
+# Both of these knobs were documented in .env.example for a long time and read by
+# nothing, which is worse than absent: copying the template implied a protected
+# gateway that was wide open. They are implemented here, and both stay OFF unless
+# a real value is set, so upgrading the gateway cannot break a working install.
+#
+# Routes that spend money or expose something private. Listed explicitly rather
+# than "everything not exempt" so that adding a route forces a decision instead of
+# silently shipping it unprotected - test_edge_server.py fails if a route is in
+# neither list.
+PROTECTED_ROUTES = frozenset({
+    "/api/chat",
+    "/api/llm",
+    "/api/transcribe",
+    "/api/voice",
+    "/api/listen",
+    "/api/tts",
+    "/api/upload-frame",
+    "/api/latest-frame",
+    "/latest_frame",
+    "/analyse",
+})
+
+
+def _gateway_token() -> str:
+    """The configured bearer token, or "" when the gateway is open."""
+    return _configured_key("BLINDSIGHT_API_TOKEN")
+
+
+def _rate_limit_per_minute() -> int:
+    """POSTs allowed per minute per caller, or 0 when limiting is off."""
+    raw = (os.getenv("BLINDSIGHT_CHAT_RATE_LIMIT") or "").strip()
+    if not raw or raw.lower() in KEY_PLACEHOLDERS:
+        return 0
+    try:
+        value = int(raw)
+    except ValueError:
+        print(f"[policy] BLINDSIGHT_CHAT_RATE_LIMIT={raw!r} is not a number; "
+              f"rate limiting stays off.", flush=True)
+        return 0
+    return value if value > 0 else 0
+
+
+_RATE_WINDOW_SECONDS = 60.0
+_rate_hits: dict[str, list[float]] = {}
+_RATE_LOCK = threading.Lock()
+
+
+def _rate_limited(bucket: str, limit: int) -> int:
+    """Return seconds to wait if this bucket is over the limit, else 0."""
+    now = time.time()
+    with _RATE_LOCK:
+        hits = [t for t in _rate_hits.get(bucket, ())
+                if now - t < _RATE_WINDOW_SECONDS]
+        if len(hits) >= limit:
+            _rate_hits[bucket] = hits
+            return max(1, int(_RATE_WINDOW_SECONDS - (now - hits[0])) + 1)
+        hits.append(now)
+        _rate_hits[bucket] = hits
+        return 0
+
+
+@app.before_request
+def enforce_access_policy():
+    """Apply the token and rate limit, when either is configured."""
+    # A CORS preflight carries no credentials by design; blocking it would make the
+    # browser report a network error rather than the real 401.
+    if request.method == "OPTIONS":
+        return None
+
+    token = _gateway_token()
+    if token and request.path in PROTECTED_ROUTES:
+        supplied = request.headers.get("Authorization", "")
+        if supplied.lower().startswith("bearer "):
+            supplied = supplied[7:]
+        if not supplied.strip():
+            supplied = request.headers.get("X-BlindSight-Token", "")
+        # compare_digest, not ==: a token check that short-circuits on the first
+        # differing byte is measurable, and this guards a paid API key.
+        if not hmac.compare_digest(supplied.strip(), token):
+            return jsonify({
+                "error": "gateway_auth_failed",
+                "detail": (
+                    "This gateway requires a token and the request did not carry the "
+                    "right one. Set the same BLINDSIGHT_API_TOKEN in the app's "
+                    "gateway settings, or unset it in the gateway's .env to leave "
+                    "the gateway open."
+                ),
+            }), 401
+
+    limit = _rate_limit_per_minute()
+    # POSTs only. The camera view polls /api/latest-frame about 50 times a minute
+    # and the status chip polls /api/health every 8 s, so a limit sized for chat
+    # would break both. The knob is named CHAT_RATE_LIMIT; this matches its name.
+    if limit and request.method == "POST":
+        bucket = f"{request.remote_addr or 'unknown'}:{request.path}"
+        retry_after = _rate_limited(bucket, limit)
+        if retry_after:
+            response = jsonify({
+                "error": "rate_limited",
+                "detail": (
+                    f"This gateway allows {limit} requests a minute from one "
+                    f"address. Try again in {retry_after} s."
+                ),
+                "retry_after_seconds": retry_after,
+            })
+            response.headers["Retry-After"] = str(retry_after)
+            return response, 429
+
+    return None
+
+
 @app.route("/health", methods=["GET"])
 @app.route("/api/health", methods=["GET"])
 @app.route("/api/status", methods=["GET"])
@@ -188,12 +301,21 @@ def health():
         "wake_words": wake_words,
         "hardware_mic": mic_name,
         "mic_available": jarvis_assistant.mic_available if jarvis_assistant else False,
-        "llm_brain": "Google Gemini 2.5 Flash Lite (Multimodal Vision + Voice)" if os.getenv("GEMINI_API_KEY") else "Local Intent Router / Ollama",
-        "gemini_active": bool(os.getenv("GEMINI_API_KEY")),
+        "llm_brain": "Google Gemini (Multimodal Vision + Voice)" if _configured_key("GEMINI_API_KEY") else "Local Intent Router / Ollama",
+        # A template placeholder is not an active key. bool(getenv(...)) reported
+        # gemini_active: true for the "none" that both .env.example files ship, so
+        # /health claimed a cloud brain the gateway could not use - the same shape
+        # as every other fallback that became a spoken fact.
+        "gemini_active": bool(_configured_key("GEMINI_API_KEY")),
         # The phone carries no model key any more, so whether this gateway can
         # answer on its behalf is something a caller needs to be able to see
         # rather than discover by getting a 503 mid-conversation.
         "groq_proxy_active": bool(_groq_key()),
+        # Whether the gateway is protecting itself. A caller that can see this can
+        # explain a 401 or a 429 instead of guessing, and an operator can confirm
+        # the knob they set actually took effect.
+        "auth_required": bool(_gateway_token()),
+        "rate_limit_per_minute": _rate_limit_per_minute(),
         "stt": "Google STT / speech_recognition (free, no key)",
         "tts": "Microsoft Edge Neural TTS (en-GB-RyanNeural / hi-IN-SwaraNeural)",
         "cost": "₹0 / permanent free",
@@ -403,8 +525,52 @@ GROQ_TIMEOUT_SECONDS = 12.0
 LLM_MODELS = ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
 
 
+# Placeholders, not keys. Both .env.example templates ship them because an empty
+# value breaks the Android build (the Gradle plugin inlines it raw into
+# BuildConfig.java), and the phone filters them in
+# CompanionRepository.buildConfigKey(). The gateway has to filter them too: a
+# placeholder sent as a real Bearer token comes back from Groq as a 401 and
+# reaches the user as 502 llm_failed, blaming the network for a missing key.
+# Treated as not configured, the same request gets the honest 503 no_groq_key.
+KEY_PLACEHOLDERS = ("", "none", "default")
+
+
+def _configured_key(name: str) -> str:
+    """Return the env value only if it is a real key, not a template placeholder."""
+    value = os.getenv(name, "").strip()
+    return "" if value.lower() in KEY_PLACEHOLDERS else value
+
+
 def _groq_key() -> str:
-    return os.getenv("GROQ_API_KEY", "").strip()
+    return _configured_key("GROQ_API_KEY")
+
+
+def _import_requests():
+    """Return the requests module, or None when the gateway does not have it.
+
+    Both proxy routes import requests only once there is something to send, so a
+    gateway with no key can still answer 503 on a machine where the library is
+    missing. The other half of that case was unhandled: a gateway that HAS a key
+    and is missing the library raised ModuleNotFoundError out of the route, which
+    Flask turns into a 500 whose body says nothing usable and which a caller
+    cannot distinguish from a crash. It is a missing dependency, so say that.
+    """
+    try:
+        import requests
+        return requests
+    except ImportError:
+        return None
+
+
+def _missing_requests_response():
+    return jsonify({
+        "error": "gateway_missing_requests",
+        "detail": (
+            "The gateway has a GROQ_API_KEY but the Python requests library is "
+            "not installed, so it cannot reach the model. On the Pi, run: "
+            "pip install -r edge_server/requirements.txt"
+        ),
+    }), 503
 
 
 @app.route("/api/llm", methods=["POST"])
@@ -455,7 +621,9 @@ def api_llm():
     # Imported this late on purpose. `requests` is a jarvis_voice dependency, not
     # a server.py one, and a gateway with no key configured must still be able to
     # answer 503 on a machine where it is not installed.
-    import requests
+    requests = _import_requests()
+    if requests is None:
+        return _missing_requests_response()
 
     models = [model] if model in LLM_MODELS else list(LLM_MODELS)
     last_error = "no reply"
@@ -517,7 +685,10 @@ def api_transcribe():
             "detail": "The gateway has no GROQ_API_KEY, so it cannot transcribe for you.",
         }), 503
 
-    import requests  # see /api/llm: only needed once there is something to send
+    # see /api/llm: only needed once there is something to send
+    requests = _import_requests()
+    if requests is None:
+        return _missing_requests_response()
 
     lang = str(request.args.get("lang", "")).strip()
     form = {"model": "whisper-large-v3-turbo", "response_format": "json"}
@@ -751,10 +922,54 @@ def download_apk():
     )
 
 
+def announce_access_policy() -> None:
+    """Say out loud what the gateway is and is not protecting.
+
+    Printed on every start, including under gunicorn, because an open gateway on a
+    home network holds a paid API key and keeps the frames people send it. The
+    warning is not a substitute for the token - it is here so that leaving it off
+    is a choice someone made rather than a default nobody noticed.
+    """
+    token = _gateway_token()
+    limit = _rate_limit_per_minute()
+    if token and limit:
+        print(f"[policy] token auth ON for {len(PROTECTED_ROUTES)} routes; "
+              f"rate limit {limit}/min per address.", flush=True)
+        return
+    print("[policy] WARNING: this gateway is OPEN on the local network.", flush=True)
+    if not token:
+        print("[policy]   no BLINDSIGHT_API_TOKEN - any device that can reach it "
+              "can call every route and spend the GROQ_API_KEY it holds.", flush=True)
+    if not limit:
+        print("[policy]   no BLINDSIGHT_CHAT_RATE_LIMIT - nothing caps how often "
+              "one device may ask.", flush=True)
+    print("[policy]   Both are off by default so an upgrade cannot break a working "
+          "install. Set them in edge_server/.env to turn them on.", flush=True)
+
+
+def start_voice_listener() -> None:
+    """Start the wake-word microphone listener, if this gateway has a microphone.
+
+    Shared by both entry points on purpose. It used to live inside the
+    `__main__` block, which means switching the systemd unit to gunicorn - the
+    production server requirements.txt already declares - would have silently
+    dropped the voice feature: gunicorn imports the module and never runs
+    `__main__`, so the listener would not start and nothing would say why.
+    """
+    if jarvis_assistant is not None and jarvis_assistant.mic_available:
+        print(f"[Server] 🎙️ Internal microphone listener active on "
+              f"{jarvis_assistant.mic_name}. Wake word: 'Hey BlindSight'", flush=True)
+        jarvis_assistant.start_background_mic_listener()
+    else:
+        print("[Server] no microphone listener: the voice engine is not loaded or "
+              "this machine has no usable microphone.", flush=True)
+
+
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "5000"))
     print(f"Starting BlindSight AI Gateway on http://0.0.0.0:{port}")
-    if jarvis_assistant is not None and jarvis_assistant.mic_available:
-        print(f"[Server] 🎙️ Internal microphone listener active on {jarvis_assistant.mic_name}. Wake word: 'Hey BlindSight'")
-        jarvis_assistant.start_background_mic_listener()
+    announce_access_policy()
+    start_voice_listener()
+    # Flask's own server. Fine for a bench test; wsgi.py is the production entry
+    # point and blindsight-voice.service uses it.
     app.run(host="0.0.0.0", port=port, debug=False)
