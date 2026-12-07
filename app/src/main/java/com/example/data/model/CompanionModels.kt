@@ -4,7 +4,7 @@ import java.util.Locale
 
 enum class AppState(val label: String) {
     IDLE("Ready"),
-    WAKE_LISTENING("Listening for wake word"),
+    WAKE_LISTENING("Tap to speak"),
     COMMAND_LISTENING("Listening to command"),
     THINKING("Processing…"),
     SPEAKING("Speaking answer"),
@@ -14,7 +14,7 @@ enum class AppState(val label: String) {
 }
 
 enum class ListenMode(val displayName: String, val hint: String) {
-    WAKE_WORD("Wake word", "Say \"Hey BlindSight\" to begin"),
+    WAKE_WORD("Tap to speak", "Tap the center button to begin"),
     HANDS_FREE("Hands-free", "Continuous conversation"),
     BUTTON_ONLY("Button only", "Double-tap giant button to talk")
 }

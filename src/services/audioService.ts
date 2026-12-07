@@ -13,36 +13,6 @@ const win = typeof window !== 'undefined' ? (window as unknown as IWindow) : nul
 const SpeechRecognitionClass = win ? (win.SpeechRecognition || win.webkitSpeechRecognition) : null;
 const AudioContextClass = win ? (win.AudioContext || win.webkitAudioContext) : null;
 
-export const WAKE_PHRASES = [
-  'hey blindsight',
-  'hey blind sight',
-  'hey blind site',
-  'hey blindside',
-  'hey blind side',
-  'ok blindsight',
-  'okay blindsight',
-  'ok blind sight',
-  'okay blind sight',
-  'ok blind side',
-  'okay blind side',
-  'blindsight',
-  'blind sight',
-  'blind site',
-  'blindside',
-  'blind side',
-  'hi blindsight',
-  'hi blind sight',
-  'hello blindsight',
-  'hello blind sight',
-  'yo blindsight',
-  'jarvis',
-  'hey jarvis',
-  'hi jarvis',
-  'hello jarvis',
-  'ok jarvis',
-  'okay jarvis'
-];
-
 export const STOP_WORDS = ['stop', 'be quiet', 'quiet', 'cancel', 'shush'];
 export const SCENE_WORDS = ['describe', 'describe the scene', 'what is around me', "what's around me", 'what is in front of me', 'look for me'];
 

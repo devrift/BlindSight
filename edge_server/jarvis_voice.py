@@ -75,7 +75,7 @@ VOICE_MAP = {
 SVARA_URL = os.getenv("SVARA_URL", "http://localhost:8000/v1/audio/speech")
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434/api/chat")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
 
 
 import unicodedata
@@ -289,7 +289,11 @@ class JarvisVoiceAssistant:
                 data["language"] = lang.split("-")[0]
             resp = requests.post(
                 "https://api.groq.com/openai/v1/audio/transcriptions",
-                headers={"Authorization": f"Bearer {api_key}"},
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Accept": "application/json",
+                    "User-Agent": "BlindSight-Gateway/1.0",
+                },
                 files=files,
                 data=data,
                 timeout=6.0
@@ -361,9 +365,15 @@ class JarvisVoiceAssistant:
         try:
             candidate_models = [
                 GEMINI_MODEL,
+                "gemini-3.5-flash",
+                "gemini-3.8-flash",
+                "gemini-3.7-flash",
+                "gemini-3.6-flash",
+                "gemini-2.5-flash",
+                "gemini-flash-latest",
+                "gemini-2.5-flash-lite",
                 "gemini-2.0-flash",
-                "gemini-1.5-flash",
-                "gemini-2.0-flash-lite-preview-02-05"
+                "gemini-1.5-flash"
             ]
             seen = set()
             models_to_try = [m for m in candidate_models if m and not (m in seen or seen.add(m))]
@@ -559,24 +569,33 @@ class JarvisVoiceAssistant:
 
         candidate_models = [
             GEMINI_MODEL,
+            "gemini-3.5-flash",
+            "gemini-3.8-flash",
+            "gemini-3.7-flash",
+            "gemini-3.6-flash",
+            "gemini-2.5-flash",
+            "gemini-flash-latest",
+            "gemini-2.5-flash-lite",
             "gemini-2.0-flash",
-            "gemini-1.5-flash",
-            "gemini-2.0-flash-lite-preview-02-05",
-            "gemini-1.5-flash-8b"
+            "gemini-1.5-flash"
         ]
         # Deduplicate while preserving order
         seen = set()
         models_to_try = [m for m in candidate_models if m and not (m in seen or seen.add(m))]
 
-        payload = {
-            "contents": [{"parts": parts}],
-            "generationConfig": {
-                "temperature": 0.7,
-                "maxOutputTokens": 200
-            }
-        }
-
         for model_name in models_to_try:
+            generation_config = {
+                "temperature": 0.7,
+                "maxOutputTokens": 220
+            }
+            if "2.5" in model_name or "3." in model_name:
+                # Without this, Gemini can spend the whole small budget on
+                # hidden reasoning and leave only the start of a sentence.
+                generation_config["thinkingConfig"] = {"thinkingBudget": 0}
+            payload = {
+                "contents": [{"parts": parts}],
+                "generationConfig": generation_config
+            }
             try:
                 model_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
                 resp = requests.post(

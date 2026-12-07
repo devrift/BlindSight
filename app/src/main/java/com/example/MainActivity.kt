@@ -31,7 +31,7 @@ class MainActivity : ComponentActivity() {
                     val audioGranted = permissions[Manifest.permission.RECORD_AUDIO] ?: false
                     if (audioGranted) {
                         viewModel.onMicrophonePermissionGranted()
-                        viewModel.speak("Microphone access ready. Say Hey BlindSight or tap the center button to speak.")
+                        viewModel.speak("Microphone access ready. Tap the center button to speak.")
                     }
                 }
 
@@ -88,7 +88,6 @@ class MainActivity : ComponentActivity() {
         checkAssistantLaunch(intent)
         viewModel.checkPendingUpdateInstall()
         viewModel.refreshInstallPermissionStatus()
-        viewModel.resumeWakeWordListening()
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

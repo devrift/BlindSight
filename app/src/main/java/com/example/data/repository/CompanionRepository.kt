@@ -34,6 +34,13 @@ import java.util.Locale
 
 class CompanionRepository(private val context: Context) {
 
+    companion object {
+        // Same-origin hosted vision. The phone can use this when no Raspberry Pi
+        // gateway is configured, and the provider key stays in Vercel's
+        // server-only environment just as it does on the Pi.
+        private const val HOSTED_VISION_URL = "https://blindsightai.vercel.app/api/ai"
+    }
+
     private val locationWeatherHelper = com.example.service.LocationWeatherHelper(context)
     private val phoneCameraHelper = com.example.service.PhoneCameraHelper(context)
 
@@ -227,6 +234,21 @@ class CompanionRepository(private val context: Context) {
     fun setGatewayUrl(url: String) {
         val cleaned = url.trim().trimEnd('/')
         prefs.edit().putString("gateway_url", cleaned).apply()
+    }
+
+    /**
+     * True only when the user deliberately entered a gateway address.
+     *
+     * The default 192.168.4.1 is the glasses' own setup hotspot. On a normal
+     * phone network it is unreachable, and waiting for that connection before
+     * trying the hosted endpoint added seconds to every camera request. The
+     * default is therefore not treated as a user-chosen gateway.
+     */
+    private fun hasCustomGateway(): Boolean {
+        val saved = prefs.getString("gateway_url", "")?.trim().orEmpty()
+        return saved.isNotBlank() &&
+            !saved.contains("blindsightai.vercel.app") &&
+            !saved.contains("blindsightpage.vercel.app")
     }
 
     /**
@@ -868,7 +890,7 @@ class CompanionRepository(private val context: Context) {
             } else {
                 val glassesStr = if (isGlasses) "Smart glasses are connected." else "Smart glasses are disconnected."
                 val camStr = if (isGlasses) "Using smart glasses camera for vision." else if (isFallback) "When vision is requested, BlindSight uses your mobile back camera and explicitly announces 'Using your mobile back camera'." else "Mobile camera fallback is disabled."
-                "Hardware status: $glassesStr $camStr Distance sensors are ${if (isGlasses) "active." else "disconnected, so nothing has been measured."} The microphone stays on while the app is open to hear the wake word, and that audio goes to Android's speech service instead of staying on the device. It pauses while BlindSight speaks or records your request, and Android closes the microphone once the app leaves the screen. There is no background recording service, so nothing is captured once the app is off screen."
+                "Hardware status: $glassesStr $camStr Distance sensors are ${if (isGlasses) "active." else "disconnected, so nothing has been measured."} The microphone opens only after you tap the center button. Audio for that tap goes to Android's speech service, and BlindSight pauses the microphone while it speaks or thinks. There is no continuous wake-word listener and no background recording service, so nothing is captured while the app is off screen."
             }
             return LocalCommandResult(reply)
         }
@@ -1486,24 +1508,50 @@ class CompanionRepository(private val context: Context) {
         imageBase64: String,
         lang: SupportedLanguage
     ): String? = withContext(Dispatchers.IO) {
-        val base = getGatewayUrl().trimEnd('/')
-        if (base.isBlank() || imageBase64.isBlank()) return@withContext null
+        if (imageBase64.isBlank()) return@withContext null
+        val body = JSONObject().apply {
+            put("system", visionSystemInstruction(lang))
+            put("prompt", prompt)
+            put("lang", lang.code)
+            put("image", "data:image/jpeg;base64,$imageBase64")
+        }.toString()
+
+        // With no user-configured gateway, go straight to the hosted endpoint.
+        // The default address is the glasses setup hotspot; waiting for it on a
+        // normal phone network only delays the real answer.
+        if (hasCustomGateway()) {
+            val base = getGatewayUrl().trimEnd('/')
+            queryVisionEndpoint(
+                url = "$base/api/llm",
+                body = body,
+                attachGatewayToken = true
+            )?.let { return@withContext it }
+        }
+
+        // Hosted fallback (and default path): /api/ai returns
+        // {reply, imageAttached} and applies the same server-side provider
+        // configuration as the web app. No provider key is in this APK.
+        queryVisionEndpoint(
+            url = HOSTED_VISION_URL,
+            body = body,
+            attachGatewayToken = false
+        )
+    }
+
+    private fun queryVisionEndpoint(
+        url: String,
+        body: String,
+        attachGatewayToken: Boolean
+    ): String? {
         var conn: HttpURLConnection? = null
-        return@withContext try {
-            val body = JSONObject().apply {
-                put("system", visionSystemInstruction(lang))
-                put("prompt", prompt)
-                put("lang", lang.code)
-                put("image", "data:image/jpeg;base64,$imageBase64")
-            }.toString()
+        return try {
             val bytes = body.toByteArray(Charsets.UTF_8)
-            val connection = (URL("$base/api/llm").openConnection() as HttpURLConnection).apply {
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", "BlindSight-Android/1.8")
-                // The gateway token belongs only on this configured gateway.
-                attachGatewayAuthorization(this)
+                if (attachGatewayToken) attachGatewayAuthorization(this)
                 connectTimeout = 4000
                 readTimeout = 30000
                 doOutput = true
@@ -1512,30 +1560,32 @@ class CompanionRepository(private val context: Context) {
             conn = connection
             connection.outputStream.use { it.write(bytes) }
 
-            if (connection.responseCode == 200) {
-                val resText = connection.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(resText)
-                val choices = json.optJSONArray("choices")
-                val content = choices?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?.optString("content")
-                    ?.trim()
-                // A camera answer is only accepted when the gateway confirms
-                // that it sent this frame to a vision provider. A text-only
-                // answer must never be spoken as a description of the path.
-                val imageAttached = json.optBoolean("image_attached", false)
-                if (imageAttached && !content.isNullOrBlank()) {
-                    content
-                } else {
-                    Log.w("CompanionRepository", "Gateway vision did not confirm the camera frame")
-                    null
-                }
+            if (connection.responseCode != 200) {
+                Log.w("CompanionRepository", "Vision endpoint HTTP ${connection.responseCode}")
+                return null
+            }
+            val resText = connection.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(resText)
+            val content = json.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                ?.trim()
+                ?.ifBlank { null }
+                ?: json.optString("reply").trim().ifBlank { null }
+            // A camera answer is only accepted when the server confirms that
+            // it actually sent this frame to a vision provider. A text-only
+            // answer must never be spoken as a description of the path.
+            val imageAttached = json.optBoolean("image_attached", false) ||
+                json.optBoolean("imageAttached", false)
+            if (imageAttached && content != null) {
+                content
             } else {
-                Log.w("CompanionRepository", "Gateway vision HTTP ${connection.responseCode}")
+                Log.w("CompanionRepository", "Vision endpoint did not confirm the camera frame")
                 null
             }
         } catch (e: Exception) {
-            Log.w("CompanionRepository", "Gateway vision unreachable: ${e.message}")
+            Log.w("CompanionRepository", "Vision endpoint unreachable: ${e.message}")
             null
         } finally {
             conn?.disconnect()
@@ -1720,9 +1770,9 @@ class CompanionRepository(private val context: Context) {
 
         // 4. Truthful failure announcement - NEVER return a canned fake description or mention a cane!
         val failureMsg = if (language == SupportedLanguage.HINDI) {
-            "${sourceAnnouncement}कैमरा दृश्य का विश्लेषण नहीं हो सका। कृपया अपना BlindSight गेटवे या नेटवर्क कनेक्शन जांचें।"
+            "${sourceAnnouncement}कैमरा दृश्य का विश्लेषण नहीं हो सका। कृपया अपना इंटरनेट कनेक्शन जांचें या बाद में फिर कोशिश करें।"
         } else {
-            "${sourceAnnouncement}Could not analyze the camera view right now. Please check your BlindSight gateway or network connection."
+            "${sourceAnnouncement}Could not analyze the camera view right now. Please check your internet connection or try again."
         }
         return@withContext SceneAnalysisResult(failureMsg, freshBytes, false, cameraSource)
     }

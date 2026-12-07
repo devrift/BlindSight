@@ -168,7 +168,7 @@
                 <strong style="font-size:0.92rem;">Android APK &amp; Web PWA</strong>
               </div>
               <p style="font-size:0.86rem; color:var(--text-muted); margin:0;">
-                Hands-free wake word ("hey BlindSight"), scene Q&amp;A, personal memory bank, and accessible high-contrast sensor display.
+                Tap-to-speak voice control (no always-on wake word), scene Q&amp;A, personal memory bank, and accessible high-contrast sensor display.
               </p>
             </div>
           </div>
@@ -291,7 +291,7 @@ python edge_server/server.py</pre>
               <li><strong>Default Digital Assistant:</strong> Set BlindSight as your Android default voice assistant in system settings for instant home-button &amp; gesture activation.</li>
               <li><strong>Safe Whole-Phone Control:</strong> Set alarms, countdown timers, calendar reminders, place phone calls, and launch apps hands-free.</li>
               <li><strong>Giant Accessible Push-to-Talk:</strong> High-visibility tactile microphone surface with confirmation haptics.</li>
-              <li><strong>Wake Word &amp; Hands-Free:</strong> Continuous background listener responds to <em>"BlindSight"</em> or <em>"hey BlindSight"</em>.</li>
+              <li><strong>Tap-to-speak:</strong> The microphone opens only after a tap on the orb, and recognition never re-arms itself.</li>
               <li><strong>Multimodal Scene Camera:</strong> Instant spoken descriptions of obstacles, doors, and pathways.</li>
               <li><strong>Offline Personal Memory Bank:</strong> Securely remembers names, locations, and personal items offline.</li>
             </ul>
@@ -431,9 +431,9 @@ python edge_server/server.py</pre>
               </thead>
               <tbody>
                 <tr>
-                  <td><strong>Wake Word</strong></td>
-                  <td><em>"hey BlindSight"</em> / <em>"ok BlindSight"</em></td>
-                  <td>Plays wake chime and begins listening hands-free</td>
+                  <td><strong>Tap to speak</strong></td>
+                  <td>Tap the center orb, then say <em>"describe"</em></td>
+                  <td>Opens the microphone for one request; nothing listens in the background</td>
                 </tr>
                 <tr>
                   <td><strong>Multimodal Vision</strong></td>

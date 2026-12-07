@@ -766,26 +766,38 @@ def _gemini_vision_reply(prompt: str, lang: str, mime: str, encoded: str,
     configured_models = [
         model,
         os.getenv("GEMINI_MODEL", "").strip(),
+        "gemini-3.5-flash",
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+        "gemini-3.6-flash",
+        "gemini-2.5-flash",
+        "gemini-flash-latest",
+        "gemini-2.5-flash-lite",
         "gemini-2.0-flash",
         "gemini-1.5-flash",
-        "gemini-flash-latest",
     ]
     seen = set()
     models = [m for m in configured_models if m and not (m in seen or seen.add(m))]
-    payload = {
-        "contents": [{"parts": [
-            {"text": f"{_vision_system_instruction(lang)}\n\nUser: {prompt}"},
-            {"inline_data": {"mime_type": mime, "data": encoded}},
-        ]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 180},
-    }
     for candidate in models:
+        generation_config = {"temperature": 0.2, "maxOutputTokens": 220}
+        if "2.5" in candidate or "3." in candidate:
+            # Keep hidden reasoning from consuming the user's whole answer.
+            generation_config["thinkingConfig"] = {"thinkingBudget": 0}
+        payload = {
+            "contents": [{"parts": [
+                {"text": f"{_vision_system_instruction(lang)}\n\nUser: {prompt}"},
+                {"inline_data": {"mime_type": mime, "data": encoded}},
+            ]}],
+            "generationConfig": generation_config,
+        }
         try:
             resp = requests.post(
                 "https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{quote(candidate, safe='')}:generateContent",
                 headers={
                     "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "User-Agent": "BlindSight-Gateway/1.0",
                     "x-goog-api-key": _gemini_key(),
                 },
                 json=payload,
@@ -992,7 +1004,11 @@ def api_transcribe():
     try:
         resp = requests.post(
             GROQ_TRANSCRIBE_URL,
-            headers={"Authorization": "Bearer " + _groq_key()},
+            headers={
+                "Authorization": "Bearer " + _groq_key(),
+                "Accept": "application/json",
+                "User-Agent": "BlindSight-Gateway/1.0",
+            },
             files={"file": ("speech.wav", audio, "audio/wav")},
             data=form,
             timeout=GROQ_TIMEOUT_SECONDS,
@@ -1248,21 +1264,19 @@ def announce_access_policy() -> None:
 
 
 def start_voice_listener() -> None:
-    """Start the wake-word microphone listener, if this gateway has a microphone.
+    """Keep gateway microphone activation request-triggered, not wake-word driven.
 
-    Shared by both entry points on purpose. It used to live inside the
-    `__main__` block, which means switching the systemd unit to gunicorn - the
-    production server requirements.txt already declares - would have silently
-    dropped the voice feature: gunicorn imports the module and never runs
-    `__main__`, so the listener would not start and nothing would say why.
+    The old implementation started a background loop that listened continuously
+    for "Hey BlindSight". That caused unwanted recognizer restarts and meant a
+    gateway microphone could open without the user asking. Both entry points now
+    call this function only to state the policy. An explicit POST to /api/listen
+    remains the way to capture one utterance on demand.
+
+    Shared by both entry points so a future change cannot make the development
+    server and gunicorn behave differently.
     """
-    if jarvis_assistant is not None and jarvis_assistant.mic_available:
-        print(f"[Server] 🎙️ Internal microphone listener active on "
-              f"{jarvis_assistant.mic_name}. Wake word: 'Hey BlindSight'", flush=True)
-        jarvis_assistant.start_background_mic_listener()
-    else:
-        print("[Server] no microphone listener: the voice engine is not loaded or "
-              "this machine has no usable microphone.", flush=True)
+    print("[Server] Continuous wake-word listening is disabled; "
+          "microphone capture is tap/request-triggered only.", flush=True)
 
 
 if __name__ == "__main__":
