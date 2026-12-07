@@ -25,13 +25,12 @@ Permits full-stack end-to-end integration testing against real working virtual I
 """
 from __future__ import annotations
 
-import io
-import sys
-import time
 import socket
 import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from http.server import HTTPServer, BaseHTTPRequestHandler
+
 
 def make_minimal_jpeg() -> bytes:
     test_file = Path(__file__).resolve().parent.parent / "runtime" / "test_frame.jpg"
@@ -184,9 +183,9 @@ def run_servers():
         pi_server = HTTPServer(("0.0.0.0", 5000), VirtualPiGatewayHandler)
         pi_thread = threading.Thread(target=pi_server.serve_forever, daemon=True)
         pi_thread.start()
-        print(f"Virtual Raspberry Pi Server running on port 5000:")
-        print(f"  - http://127.0.0.1:5000/health")
-        print(f"  - http://127.0.4.1:5000/health")
+        print("Virtual Raspberry Pi Server running on port 5000:")
+        print("  - http://127.0.0.1:5000/health")
+        print("  - http://127.0.4.1:5000/health")
         print(f"  - http://{local_ip}:5000/health")
     except Exception as e:
         print(f"Port 5000 busy or error: {e}")
@@ -196,9 +195,9 @@ def run_servers():
         cam_8080 = HTTPServer(("0.0.0.0", 8080), VirtualEsp32CamHandler)
         cam_8080_thread = threading.Thread(target=cam_8080.serve_forever, daemon=True)
         cam_8080_thread.start()
-        print(f"Virtual ESP32-CAM Server running on port 8080:")
-        print(f"  - http://127.0.0.1:8080/capture")
-        print(f"  - http://127.0.43.50:8080/capture")
+        print("Virtual ESP32-CAM Server running on port 8080:")
+        print("  - http://127.0.0.1:8080/capture")
+        print("  - http://127.0.43.50:8080/capture")
         print(f"  - http://{local_ip}:8080/capture")
     except Exception as e:
         print(f"Port 8080 busy or error: {e}")
@@ -208,9 +207,9 @@ def run_servers():
         cam_80 = HTTPServer(("0.0.0.0", 80), VirtualEsp32CamHandler)
         cam_80_thread = threading.Thread(target=cam_80.serve_forever, daemon=True)
         cam_80_thread.start()
-        print(f"Virtual ESP32-CAM Server running on port 80 (standard HTTP):")
-        print(f"  - http://127.0.0.1/capture")
-        print(f"  - http://127.0.4.1/capture")
+        print("Virtual ESP32-CAM Server running on port 80 (standard HTTP):")
+        print("  - http://127.0.0.1/capture")
+        print("  - http://127.0.4.1/capture")
         print(f"  - http://{local_ip}/capture")
     except Exception as e:
         print(f"Port 80 optional bind note: {e}")

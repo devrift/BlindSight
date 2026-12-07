@@ -9,12 +9,12 @@ Tests:
 5. High-Throughput Burst & Stress Resistance (50 iterations)
 6. Disconnection Recovery & Fail-Closed Behavior
 """
+import socket
 import sys
 import time
-import socket
-import urllib.request
 import urllib.error
-from pathlib import Path
+import urllib.request
+
 
 def test_endpoint(url: str, expected_code: int = 200, timeout: float = 2.0) -> tuple[bool, int, bytes]:
     req = urllib.request.Request(
@@ -80,7 +80,7 @@ def run_suite():
 
     # Test 4: ESP32-CAM /capture endpoint
     total += 1
-    ok, code, data = test_endpoint(f"http://127.0.0.1:8080/capture")
+    ok, code, data = test_endpoint("http://127.0.0.1:8080/capture")
     is_valid_jpeg = len(data) > 20 and data[0] == 0xFF and data[1] == 0xD8
     if ok and is_valid_jpeg:
         print(f"[PASS] Test 4: ESP32-CAM /capture on port 8080 served valid JPEG ({len(data)} bytes)")

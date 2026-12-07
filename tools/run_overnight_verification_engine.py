@@ -10,13 +10,13 @@ Runs rigorous multi-round testing across:
 - High-concurrency stress testing (100 iterations)
 - Live production Vercel artifact verification (Build 34)
 """
+import json
+import socket
 import sys
 import time
-import socket
-import urllib.request
 import urllib.error
-import json
-from pathlib import Path
+import urllib.request
+
 
 def test_url(url: str, expected_code: int = 200, timeout: float = 3.0) -> tuple[bool, int, bytes, float]:
     t0 = time.time()
@@ -37,9 +37,9 @@ def test_url(url: str, expected_code: int = 200, timeout: float = 3.0) -> tuple[
         return (False, 0, str(e).encode(), lat)
 
 def run_continuous_audit_cycle(cycle_id: int):
-    print(f"\n============================================================")
+    print("\n============================================================")
     print(f"CYCLE #{cycle_id}: BLINDSIGHT CONTINUOUS TEST & DEBUG ENGINE")
-    print(f"============================================================")
+    print("============================================================")
 
     # 1. Host IP discovery
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -85,7 +85,7 @@ def run_continuous_audit_cycle(cycle_id: int):
             chat_data = json.loads(resp.read().decode("utf-8"))
             chat_ok = resp.status == 200 and "reply" in chat_data
             chat_lat = (time.time() - t_chat) * 1000.0
-    except Exception as e:
+    except Exception:
         chat_ok = False
         chat_lat = 0.0
     results.append(("Multimodal Vision Intent Processing", chat_ok, f"{chat_lat:.1f}ms"))
