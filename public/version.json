@@ -1,6 +1,6 @@
 {
-  "versionCode": 38,
+  "versionCode": 39,
   "versionName": "1.0.0",
   "apkUrl": "https://blindsightai.vercel.app/BlindSight-v1.0.0.apk",
-  "releaseNotes": "BlindSight v1.0.0 Build 38: Fixed hardware connection probe storms and fallback gateway syncing, added parallel probe checks, instant offline TTS fallback on blindsight-setup AP, fail-closed edge vision error handling, and synced web Gemini + ESP32-CAM firmware."
+  "releaseNotes": "BlindSight v1.0.0 Build 39: Fixed Camera2 cancellation leak, SpeechRecognizer mic-hijack race condition, LocationWeatherHelper HTTP disconnect cleanup, edge voice word-boundary routing, web math/Unicode assistant sanitization, and added Robolectric + Python E2E verification tests."
 }

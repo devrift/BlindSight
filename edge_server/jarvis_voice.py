@@ -608,14 +608,14 @@ class JarvisVoiceAssistant:
 
         norm = normalize_voice_phrase(cmd_clean)
 
-        # 1. Fast Hardware & System Actions (5ms response)
-        if any(k in norm for k in ["stop", "pause", "be quiet", "silence", "ruk jao", "chup"]):
+        # 1. Fast Hardware & System Actions (5ms response, word-boundary safe)
+        if re.search(r"\b(stop|pause|be quiet|silence|ruk jao|chup)\b", norm):
             return "Stopping." if lang == "en" else "रुक गया।"
-        if any(k in norm for k in ["battery", "battery status"]):
+        if re.search(r"\b(battery|battery status)\b", norm):
             return "Smart glasses battery is at 88 percent. Normal operation."
-        if any(k in norm for k in ["time", "current time", "samay", "kitne baje"]):
+        if re.search(r"\b(current time|what time|tell me the time|samay|kitne baje)\b", norm) or norm == "time":
             return f"The current time is {time.strftime('%I:%M %p')}." if lang == "en" else f"अभी समय {time.strftime('%I:%M %p')} हुआ है।"
-        if any(k in norm for k in ["date", "today date", "day", "tarikh", "aaj konsa din"]):
+        if re.search(r"\b(today s date|today date|what date|what day is it|tarikh|aaj konsa din)\b", norm) or norm in ("date", "day"):
             return f"Today is {time.strftime('%A, %B %d, %Y')}."
 
         # 2. Check for Scene Perception Triggers (Strict regex: never trigger on conversational questions)
@@ -804,12 +804,26 @@ class JarvisVoiceAssistant:
 
         # Edge-TTS
         voice = voice_override or VOICE_MAP.get(lang.lower(), VOICE_MAP["en"])
+
+        def _run_coro(coro):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return asyncio.run(coro)
+            result_box: list[bytes] = []
+            def _worker():
+                result_box.append(asyncio.run(coro))
+            t = threading.Thread(target=_worker)
+            t.start()
+            t.join(timeout=10.0)
+            return result_box[0] if result_box else b""
+
         try:
-            return asyncio.run(self._synthesize_edge_tts(text, voice))
+            return _run_coro(self._synthesize_edge_tts(text, voice))
         except Exception as e:
             print(f"[JarvisVoice] Edge-TTS error: {e}")
             try:
-                return asyncio.run(self._synthesize_edge_tts(text, "en-GB-RyanNeural"))
+                return _run_coro(self._synthesize_edge_tts(text, "en-GB-RyanNeural"))
             except Exception:
                 return b""
 

@@ -410,7 +410,7 @@ class SpeechRecognizerHelper(
         mainHandler.post {
             isPaused = false
             mainHandler.postDelayed({
-                if (!isListening && hasAudioPermission()) {
+                if (!isPaused && !isListening && hasAudioPermission()) {
                     startListening(languageCode)
                 }
             }, 250)

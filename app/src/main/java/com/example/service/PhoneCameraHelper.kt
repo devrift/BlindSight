@@ -98,6 +98,7 @@ class PhoneCameraHelper(private val context: Context) {
                 val imageReader = ImageReader.newInstance(targetSize.width, targetSize.height, ImageFormat.JPEG, 2)
                 var cameraDevice: CameraDevice? = null
                 var captureSession: CameraCaptureSession? = null
+                val isCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
 
                 fun cleanup() {
                     try { captureSession?.close() } catch (_: Exception) {}
@@ -138,6 +139,10 @@ class PhoneCameraHelper(private val context: Context) {
                     @Suppress("DEPRECATION")
                     override fun onOpened(camera: CameraDevice) {
                         cameraDevice = camera
+                        if (isCancelled.get() || !continuation.isActive) {
+                            cleanup()
+                            return
+                        }
                         try {
                             camera.createCaptureSession(
                                 listOf(imageReader.surface),
@@ -187,6 +192,7 @@ class PhoneCameraHelper(private val context: Context) {
                 cameraManager.openCamera(cameraId, stateCallback, cameraHandler)
 
                 continuation.invokeOnCancellation {
+                    isCancelled.set(true)
                     cleanup()
                 }
 

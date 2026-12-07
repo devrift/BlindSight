@@ -177,6 +177,7 @@ def _piper_tts(text: str, language: str) -> bytes | None:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
             voice.synthesize(text, f)
             f.flush()
+            f.seek(0)
             audio = f.read()
             tmp_name = f.name
         with context_suppress():
