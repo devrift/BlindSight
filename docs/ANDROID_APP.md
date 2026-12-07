@@ -44,10 +44,14 @@ voices, AI answers) stay on the gateway, exactly as in the browser version.
 
 ## Building locally (optional)
 
-With Android Studio or a local Gradle 8.7 + JDK 17 + Android SDK 34:
+With Android Studio, or from the repository root with the bundled Gradle wrapper
+(9.3.1), JDK 17 and Android SDK 36:
 
 ```
-cd android && gradle assembleDebug
+./gradlew assembleDebug
 ```
 
-The APK lands in `android/app/build/outputs/apk/debug/app-debug.apk`.
+The APK lands in `app/build/outputs/apk/debug/app-debug.apk` - which is the path
+CI publishes from. There is only one Android project, the `:app` module named in
+`settings.gradle.kts`; an earlier second copy under `android/` was never built by
+anything and has been removed.
