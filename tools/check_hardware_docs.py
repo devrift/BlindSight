@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Keep the hardware documents tied to the firmware they describe.
+
+A wiring diagram is the one artefact in this repository that a person builds from
+without ever running the code, and the glasses it describes have never been
+assembled. So a wrong pin here is not a cosmetic drift that a test run would
+catch later: it is the instruction that gets soldered. The earlier cane diagram
+had no such gate, which is why nothing noticed it documented a board the project
+no longer ships.
+
+Every check below reads a value out of the firmware or out of
+tools/verify_wav.py's EXPECTED_TEXT and then looks for the same value in the
+documents. Nothing here holds a hardcoded pin number, so moving a pin in the
+sketch and not in the diagram fails the build - in both directions, since a
+diagram row naming a symbol the firmware has stopped defining fails too.
+
+Usage: python tools/check_hardware_docs.py
+Exit 0 when every document agrees with the code, 1 otherwise.
+"""
+
+from __future__ import annotations
+
+import collections
+import re
+from html.parser import HTMLParser
+from pathlib import Path
+
+from verify_wav import EXPECTED_TEXT
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+DIAGRAM = REPO_ROOT / "docs/hardware/BlindSight_Glasses_Circuit_v3.html"
+PIN_CHART = REPO_ROOT / "docs/hardware/GLASSES_V1_PIN_CHART.md"
+GLASSES_INO = REPO_ROOT / "firmware/esp32_glasses/BlindSight_Glasses.ino"
+CAM_INO = REPO_ROOT / "firmware/esp32_cam/BlindSight_Camera.ino"
+CANE_DIAGRAM = REPO_ROOT / "docs/hardware/Blindsight_Wiring_Diagram_v2.html"
+
+# Pins a builder solders. Every one must appear in the diagram's pin table with
+# the value the firmware defines it as.
+PIN_SYMBOLS = (
+    "I2C_SDA", "I2C_SCL", "XSHUT_L", "XSHUT_C", "XSHUT_R",
+    "ADDR_L", "ADDR_C", "ADDR_R", "BUTTON", "I2S_BCK", "I2S_WS", "I2S_DIN",
+)
+
+# Timing and framing constants the diagram quotes to a reader. Checked the same
+# way, because a wrong timeout in print is as misleading as a wrong pin.
+CONSTANTS = (
+    "TOF_BUDGET_US", "TOF_TIMEOUT_MS", "WIFI_CONNECT_TIMEOUT_MS",
+    "SERVER_PROBE_TIMEOUT_MS", "HTTP_TIMEOUT_MS", "FRAME_STALL_TIMEOUT_MS",
+    "WIFI_RETRY_INTERVAL_MS", "PORTAL_TIMEOUT_S", "BUTTON_HOLD_PORTAL_MS",
+    "MAGIC", "CHUNK", "MAX_JPEG",
+)
+
+FAILURES: list[str] = []
+COUNT = 0
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    global COUNT
+    COUNT += 1
+    if ok:
+        return
+    FAILURES.append(f"{name} -> {detail}" if detail else name)
+    print(f"[FAIL] {name}" + (f" -> {detail}" if detail else ""))
+
+
+def normalise(value: str) -> str:
+    """Compare numbers by their digits, so '33 000' equals '33000'.
+
+    Documents group thousands for readability and firmware does not. Without
+    this the check would fail on presentation, which teaches people to ignore it.
+    """
+    text = value.strip().lower()
+    text = re.sub(r"[\s,_]", "", text)
+    return text
+
+
+def firmware_defines(source: str) -> dict[str, str]:
+    """Read #define NAME VALUE and constexpr ... NAME = VALUE from a sketch."""
+    found: dict[str, str] = {}
+    for match in re.finditer(r"^\s*#define\s+([A-Za-z_][\w]*)\s+(\S+)\s*$",
+                             source, re.MULTILINE):
+        found[match.group(1)] = match.group(2).rstrip()
+    for match in re.finditer(
+            r"^\s*constexpr\s+[\w:<>\s]+?\s([A-Za-z_][\w]*)\s*=\s*([^;]+);",
+            source, re.MULTILINE):
+        found[match.group(1)] = match.group(2).strip()
+    return found
+
+
+def html_problems(source: str) -> tuple[list[str], list[str], list[str]]:
+    """Return unclosed tags, duplicate ids, and hrefs that resolve to nothing."""
+    void = {"meta", "br", "hr", "img", "input", "link", "path", "rect", "line",
+            "circle", "text", "marker", "defs", "use", "stop"}
+    ids: list[str] = []
+    stack: list[str] = []
+    unclosed: list[str] = []
+
+    class Parser(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            for key, value in attrs:
+                if key == "id" and value:
+                    ids.append(value)
+            if tag not in void:
+                stack.append(tag)
+
+        def handle_startendtag(self, tag, attrs):
+            for key, value in attrs:
+                if key == "id" and value:
+                    ids.append(value)
+
+        def handle_endtag(self, tag):
+            if tag in void:
+                return
+            if tag in stack:
+                # Anything still open inside it was never closed.
+                index = len(stack) - 1 - stack[::-1].index(tag)
+                unclosed.extend(stack[index + 1:])
+                del stack[index:]
+            else:
+                unclosed.append(f"stray </{tag}>")
+
+    Parser(convert_charrefs=True).feed(source)
+    duplicates = sorted(k for k, v in collections.Counter(ids).items() if v > 1)
+    broken = sorted(a for a in set(re.findall(r'href="#([\w-]+)"', source))
+                    if a not in ids)
+    return unclosed, duplicates, broken
+
+
+def pin_table_rows(source: str) -> dict[str, str]:
+    """Read the diagram's machine-readable pin table into {symbol: value}."""
+    match = re.search(r'<table id="pin-table">(.*?)</table>', source, re.DOTALL)
+    if not match:
+        return {}
+    rows: dict[str, str] = {}
+    for row in re.findall(r"<tr>(.*?)</tr>", match.group(1), re.DOTALL):
+        cells = [re.sub(r"<[^>]+>", "", c).strip()
+                 for c in re.findall(r"<td>(.*?)</td>", row, re.DOTALL)]
+        if len(cells) >= 3:
+            rows[cells[1]] = cells[2]
+    return rows
+
+
+def main() -> int:
+    for path in (DIAGRAM, PIN_CHART, GLASSES_INO, CAM_INO, CANE_DIAGRAM):
+        if not path.is_file():
+            print(f"[FAIL] {path.relative_to(REPO_ROOT)} is missing")
+            return 1
+
+    diagram = DIAGRAM.read_text(encoding="utf-8")
+    chart = PIN_CHART.read_text(encoding="utf-8")
+    glasses = GLASSES_INO.read_text(encoding="utf-8")
+    cam = CAM_INO.read_text(encoding="utf-8")
+    pins = firmware_defines(glasses)
+
+    # ------------------------------------------------ the two sketches must agree
+    # The camera sends and the main board receives, so the ESP-NOW framing has to
+    # be identical. They are separate translation units and nothing else ties them.
+    cam_pins = firmware_defines(cam)
+    for name in ("MAGIC", "CHUNK"):
+        check(f"{name} is identical in the glasses and camera sketches",
+              normalise(pins.get(name, "?")) == normalise(cam_pins.get(name, "?")),
+              f"glasses={pins.get(name)} camera={cam_pins.get(name)}")
+
+    # --------------------------------------------------------- diagram vs firmware
+    for name in PIN_SYMBOLS:
+        check(f"the firmware still defines {name}",
+              name in pins, "the diagram pins a symbol the sketch no longer has")
+    rows = pin_table_rows(diagram)
+    check("the diagram's pin table was found and parsed",
+          bool(rows), 'no <table id="pin-table"> with rows')
+
+    for name in PIN_SYMBOLS:
+        if name not in pins or name not in rows:
+            check(f"the diagram documents {name}", name in rows,
+                  "missing from the pin table")
+            continue
+        check(f"the diagram gives {name} the value the firmware defines",
+              normalise(rows[name]) == normalise(pins[name]),
+              f"diagram says {rows[name]}, BlindSight_Glasses.ino says {pins[name]}")
+
+    undocumented = sorted(set(rows) - set(PIN_SYMBOLS) - set(pins))
+    check("every pin-table row names a symbol the firmware defines",
+          not undocumented, f"unknown symbols: {undocumented}")
+
+    # The three sensors share one bus and are told apart by address, so a wrong
+    # address is not a small error: two sensors answer at once and the bus locks.
+    addresses = [pins.get(n, "") for n in ("ADDR_L", "ADDR_C", "ADDR_R")]
+    check("the three sensors have three distinct I2C addresses",
+          len(set(addresses)) == 3 and "" not in addresses, f"{addresses}")
+    check("no sensor keeps the factory address the firmware reassigns away from",
+          "0x29" not in [a.lower() for a in addresses], f"{addresses}")
+
+    # Constants quoted in prose and tables. Find the table row each appears in and
+    # require the firmware's value in that same row.
+    for name in CONSTANTS:
+        if name not in pins:
+            check(f"the firmware still defines {name}", False, "gone from the sketch")
+            continue
+        want = normalise(pins[name])
+        rows_with_name = [
+            normalised for normalised in
+            (normalise(re.sub(r"<[^>]+>", " ", r))
+             for r in re.findall(r"<tr>(.*?)</tr>", diagram, re.DOTALL))
+            if normalise(name) in normalised
+        ]
+        check(f"the diagram quotes {name} = {pins[name]}",
+              any(want in r for r in rows_with_name),
+              f"the rows naming it do not contain {pins[name]}")
+
+    # ----------------------------------------------------- documents must not drift
+    # Two documents describing the same board is how a builder gets a contradiction.
+    for name in ("ADDR_L", "ADDR_C", "ADDR_R"):
+        check(f"the pin chart agrees on {pins.get(name)}",
+              normalise(pins.get(name, "@@")) in normalise(chart),
+              f"{pins.get(name)} is not in GLASSES_V1_PIN_CHART.md")
+    for name in ("I2C_SDA", "I2C_SCL"):
+        check(f"the pin chart names the GPIO for {name}",
+              normalise(pins.get(name, "@@")) in normalise(chart),
+              f"{pins.get(name)} is not in GLASSES_V1_PIN_CHART.md")
+    check("the pin chart records the 10 kΩ XSHUT pulldown",
+          "10 kΩ" in chart or "10 k&Omega;" in chart,
+          "without it two sensors wake at 0x29 and the bus locks up")
+    check("the diagram records the 10 kΩ XSHUT pulldown",
+          "10 kΩ" in diagram or "10 k&Omega;" in diagram)
+    check("the diagram explains why the addresses are assigned at boot",
+          "0x29" in diagram and "power up" in diagram)
+
+    # The cane diagram describes different hardware. If it ever starts mentioning
+    # the lasers, the two diagrams have been conflated.
+    cane = CANE_DIAGRAM.read_text(encoding="utf-8")
+    check("the cane diagram still describes the cane, not the glasses",
+          "VL53L0X" not in cane,
+          "Blindsight_Wiring_Diagram_v2.html is the HC-SR04 build")
+    # The glasses diagram mentions the cane honestly - the demonstrated reflex tier
+    # ran on that board, and a reader is entitled to know these are different builds.
+    # What it must not do is describe the glasses themselves as ultrasonic, so every
+    # mention has to sit next to the word that identifies it as the other hardware.
+    stray = [m.start() for m in re.finditer(r"HC-SR04", diagram)
+             if "cane" not in diagram[max(0, m.start() - 90):m.start() + 90].lower()]
+    check("every HC-SR04 mention in the diagram identifies it as the cane build",
+          not stray, f"{len(stray)} mention(s) describe this build as ultrasonic")
+
+    # ------------------------------------------------- spoken text must match the gate
+    # tools/verify_wav.py pins what each clip says. The diagram prints that text next
+    # to a distance band; if the two disagree a builder is told the wrong thing about
+    # which way to step.
+    for stem, text in EXPECTED_TEXT.items():
+        if stem == "analysing":
+            continue
+        check(f"the diagram quotes {stem}.wav exactly as verify_wav.py pins it",
+              text in diagram, f'expected "{text}"')
+    check("the diagram says a clip names the direction to move to, not the hazard side",
+          "names the direction to move to" in diagram)
+    check("the diagram gives the hazard-on-the-left example that proves it",
+          re.search(r"hazard[^.]{0,40}left[^.]{0,60}right\.wav", diagram,
+                    re.IGNORECASE | re.DOTALL) is not None)
+
+    # ------------------------------------------------------------- honesty about state
+    # The glasses compile in CI and have never been built. A diagram that reads like
+    # a record of a working device invites someone to trust numbers that were never
+    # measured.
+    check("the diagram says the glasses have never been assembled",
+          "never been assembled" in diagram)
+    check("the diagram says the demonstrated reflex tier ran on the cane board",
+          "HC-SR04 cane" in diagram or "earlier HC-SR04" in diagram)
+    check("the diagram labels the checklist as a plan, not a passed test",
+          "not as a record of a passed test" in diagram)
+
+    # Security claims. The gateway serves plain HTTP with no token check; the project
+    # documentation claimed otherwise for several revisions. Conditional, so adding
+    # TLS or auth later passes and only claiming them without them fails.
+    server = (REPO_ROOT / "edge_server/server.py").read_text(encoding="utf-8")
+    unit = (REPO_ROOT / "edge_server/blindsight-voice.service").read_text(encoding="utf-8")
+    # Scoped to the Pi section on purpose. The web app really is served over HTTPS,
+    # and that fact is what makes it unable to call this gateway, so a global ban on
+    # the phrase would fail on a true and load-bearing sentence.
+    check("the Pi section is present to scope the gateway claims",
+          'id="pi"' in diagram and 'id="timing"' in diagram)
+    pi_section = diagram.split('id="pi"', 1)[-1].split('id="timing"', 1)[0]
+    check("the gateway section claims TLS only if the gateway serves it",
+          "ssl_context" in server or "over HTTPS" not in pi_section,
+          "server.py has no ssl_context")
+    check("the gateway section names the missing ssl_context",
+          "ssl_context" in pi_section)
+    # "token-gated" cannot be true of any component in this repository, so unlike
+    # "over HTTPS" it is banned everywhere rather than in one section.
+    check("nothing in the diagram claims token-gated APIs",
+          "BLINDSIGHT_API_TOKEN" in server or "token-gated" not in diagram,
+          "no route reads BLINDSIGHT_API_TOKEN")
+    check("the diagram claims gunicorn only if the service starts it",
+          "gunicorn" in unit or "systemd service with gunicorn" not in diagram,
+          "ExecStart runs python server.py")
+    check("the diagram says gunicorn is declared but never invoked",
+          "gunicorn" in unit or "nothing invokes it" in pi_section,
+          "requirements.txt declares gunicorn and no ExecStart uses it")
+    check("the diagram states plainly that the gateway has no authentication",
+          "no authentication" in diagram)
+    check("the diagram does not resurrect the phantom security variables",
+          "BLINDSIGHT_API_TOKEN" in diagram,
+          "the diagram should record why that variable was removed")
+
+    # The web app has no gateway client. If that changes the note should too, but
+    # until then the diagram must not imply the PWA is wired to the Pi.
+    web = "\n".join(p.read_text(encoding="utf-8")
+                    for p in sorted((REPO_ROOT / "src").rglob("*.ts*")))
+    gateway_wired = "/api/llm" in web or "getGatewayUrl" in web
+    check("the diagram only calls the web app disconnected while it is",
+          gateway_wired or "not part of this circuit" in diagram,
+          "src/ still has no gateway client")
+
+    # ------------------------------------------------------------------ well-formedness
+    unclosed, duplicates, broken = html_problems(diagram)
+    check("the diagram has no unclosed or stray tags", not unclosed, str(unclosed[:6]))
+    check("the diagram has no duplicate element ids", not duplicates, str(duplicates))
+    check("every in-page anchor in the diagram resolves", not broken, str(broken))
+    check("the diagram is reachable from a reader's table of contents",
+          re.search(r'href="#pin-table"|id="contents"', diagram) is not None)
+
+    # ------------------------------------------------------------------- discoverability
+    # A diagram nobody links to is a diagram nobody reads. It must be named by the
+    # documents a builder actually opens.
+    for doc in ("README.md", "QUICKSTART.md", "docs/hardware/GLASSES_V1_PIN_CHART.md",
+                "docs/PROJECT_REPORT.md"):
+        path = REPO_ROOT / doc
+        if not path.is_file():
+            check(f"{doc} exists", False)
+            continue
+        check(f"{doc} links to the glasses circuit diagram",
+              DIAGRAM.name in path.read_text(encoding="utf-8"),
+              f"{DIAGRAM.name} is never mentioned")
+
+    print(f"{COUNT - len(FAILURES)}/{COUNT} hardware-document checks passed")
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

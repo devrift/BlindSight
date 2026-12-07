@@ -73,3 +73,23 @@ Without a key the app still works; cloud questions get an honest
 
 Just open the unpacked folder as the project. Nothing else is required — the
 starter scripts and the server are plain files inside it.
+
+## Building the hardware?
+
+This guide covers the software. If you are assembling the device itself, start
+with the circuit diagram rather than with the firmware:
+
+* **Glasses** — 3× VL53L0X laser ranging, ESP32 DevKit V1, ESP32-CAM with OV2640,
+  and the Raspberry Pi gateway:
+  [`docs/hardware/BlindSight_Glasses_Circuit_v3.html`](docs/hardware/BlindSight_Glasses_Circuit_v3.html).
+  Open it in any browser. It carries the power tree, the camera flashing order,
+  the BLE and ESP-NOW contracts, and a pre-power checklist to run with a
+  multimeter before the first switch-on.
+* Pin numbers in table form:
+  [`docs/hardware/GLASSES_V1_PIN_CHART.md`](docs/hardware/GLASSES_V1_PIN_CHART.md).
+* **Cane** — the earlier 3× HC-SR04 ultrasonic build:
+  [`docs/hardware/Blindsight_Wiring_Diagram_v2.html`](docs/hardware/Blindsight_Wiring_Diagram_v2.html).
+
+The diagram states plainly which parts have been built and which have not. Read
+that before trusting any number on it: the glasses have never been assembled, and
+the reflex tier that was actually demonstrated ran on the cane board.

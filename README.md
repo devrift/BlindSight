@@ -109,6 +109,36 @@ Configured in `firmware/esp32_main/BlindSight_Main_ESP32.ino`:
 | **Tactile Push Button** | Push-To-Talk / Setup | `GPIO 32` | Active LOW; short press fires reflex, hold &ge;3s opens setup portal |
 | **Status LED** | System Beacon | `GPIO 2` | Onboard status indicator |
 
+### Glasses variant (3× VL53L0X laser ToF)
+
+The matrix above is the **cane** build. The glasses build uses the same DevKit V1,
+the same audio and button pins, and laser time-of-flight ranging instead of
+ultrasonic — a different sensor, a different bus, and one extra problem the cane
+never had: three VL53L0X chips all power up at I²C address `0x29`, so the firmware
+holds each one's XSHUT line low and re-addresses them one at a time to `0x30`,
+`0x31` and `0x32`. That needs a 10 kΩ pulldown on every XSHUT or the bus locks.
+
+Configured in `firmware/esp32_glasses/BlindSight_Glasses.ino`:
+
+| Component | Function | ESP32 GPIO | Notes |
+|---|---|---|---|
+| **All 3 VL53L0X** | I²C SDA / SCL | `SDA 21` / `SCL 23` | one shared bus, 400 kHz |
+| **VL53L0X LEFT** | XSHUT → address `0x30` | `GPIO 13` | 10 kΩ pulldown to GND |
+| **VL53L0X CENTRE** | XSHUT → address `0x31` | `GPIO 14` | 10 kΩ pulldown to GND |
+| **VL53L0X RIGHT** | XSHUT → address `0x32` | `GPIO 27` | 10 kΩ pulldown to GND |
+| **PCM5102 I2S DAC** | BCK / WS / DIN | `GPIO 26` / `25` / `22` | as the cane build |
+| **Tactile Push Button** | reflex reading / portal | `GPIO 32` | active LOW; hold ≥3 s opens the setup portal |
+| **ESP32-CAM + OV2640** | image source | — | ESP-NOW to this board, not wired to it |
+
+Full wiring, power tree, flashing order and pre-power checklist:
+[`docs/hardware/BlindSight_Glasses_Circuit_v3.html`](docs/hardware/BlindSight_Glasses_Circuit_v3.html).
+Pin data in table form: [`docs/hardware/GLASSES_V1_PIN_CHART.md`](docs/hardware/GLASSES_V1_PIN_CHART.md).
+
+**Neither build has been assembled.** Both firmware sketches compile in CI for
+their boards; the reflex tier that was demonstrated ran on the cane's HC-SR04
+board. Distances, currents and ranges in these documents are datasheet or design
+figures, not measurements.
+
 ---
 
 ## Connecting the Android App to the Hardware Cam
