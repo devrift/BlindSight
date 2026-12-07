@@ -211,8 +211,8 @@ Provider keys belong only on server boundaries. There are two:
 The gateway's own `.env` looks like this:
 
 ```bash
-GROQ_API_KEY=gsk_your_own_key   # enables /api/llm and /api/transcribe
-GEMINI_API_KEY=your_own_key     # enables gateway-side scene vision
+GROQ_API_KEY=gsk_your_own_key   # /api/llm, camera vision and /api/transcribe
+GEMINI_API_KEY=your_own_key     # optional vision fallback on /api/llm and /api/chat
 ```
 
 **The gateway is open by default and serves plain HTTP.** Anything that can reach
@@ -251,9 +251,10 @@ and fails if either is listed while unenforced or enforced while undocumented.
 
 The phone carries no key in a published build. When it has none in its settings
 it asks the gateway on `/api/llm`, so the APK contains no credential to extract;
-without a reachable gateway, chat falls back to the offline answers and scene
-vision says plainly that it cannot look. `/health` reports `groq_proxy_active` so
-a caller can see whether the gateway can answer for it. The web companion uses
+the same route accepts a camera frame and answers only after a vision provider
+has received it. Without a reachable gateway, chat falls back to the offline
+answers and scene vision says plainly that it cannot look. `/health` reports
+`groq_proxy_active` so a caller can see whether the gateway can answer for it. The web companion uses
 `/api/ai` first and the Pi gateway second; a Vercel deployment with no provider
 key returns `503 no_server_key`, and the browser still tries the configured Pi.
 `tools/check_secrets.py` runs in CI and fails the build on a committed key,

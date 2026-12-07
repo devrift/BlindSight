@@ -11,8 +11,8 @@
 |---|---|---|---|
 | L1 reflex | none (on-glasses) | VL53L0X → ESP32 → local speaker clips | cannot die offline; if all 3 sensors dead the glasses SAY so ("Sensors offline. Proceed carefully.") |
 | L2 camera→Pi | ESP-NOW JPEG chunks (ESP32-CAM → ESP32 → Pi /analyse) | frames + AI scene answers | glasses keep reflex; app says "vision not connected", never guesses |
-| L3 phone↔glasses | **BLE (Nordic UART)** | reflex events phone-ward; Wi-Fi/edge config glasses-ward | everything else still works; phone chip shows "BT glasses: Failed" **plus the reason**, spoken aloud |
-| L4 phone↔Pi | Wi-Fi LAN HTTP | /api/latest-frame (camera view), /api/chat, /api/tts | camera view shows "edge server not reachable (URL)"; companion falls back to on-device answers |
+| L3 phone↔glasses | **BLE (Nordic UART)** | reflex events phone-ward; Wi-Fi/edge config glasses-ward | everything else still works; phone chip says **Glasses not connected** (or "Glasses not connected - reason" on failure), spoken aloud |
+| L4 phone↔Pi | Wi-Fi LAN HTTP | /api/latest-frame (camera view), /api/chat, /api/llm (camera vision), /api/tts | camera view shows "edge server not reachable (URL)"; companion falls back to on-device answers |
 
 ## Audio: three independent speakers, by design
 
@@ -50,7 +50,7 @@ Rule: paths 2 and 3 are REDUNDANCY, never replacements for path 1.
 
 Nothing today. The edge server already serves every route the v1.5 firmware
 and both apps use: `/health`, `/analyse`, `/audio/<id>`, `/api/latest-frame`,
-`/api/chat`, `/api/tts`. Reflash only when a NEW edge route is added (e.g. a
+`/api/chat`, `/api/llm`, `/api/tts`. Reflash only when a NEW edge route is added (e.g. a
 future `/api/events` relay for iPhone-over-Wi-Fi reflex audio).
 
 ## Weight ↔ software note

@@ -609,13 +609,103 @@ class JarvisVoiceAssistant:
 
         return None
 
+    def query_groq_vision(
+        self,
+        prompt: str,
+        image_path: Path,
+        lang: str = "en"
+    ) -> Optional[str]:
+        """Describe a camera frame with Groq's multimodal model.
+
+        The gateway holds GROQ_API_KEY for transcription and text already. Using
+        it here means a phone with no provider key of its own can still ask a
+        visual question; without this, the scene route only worked when a
+        separate Gemini key happened to be configured.
+        """
+        key = os.getenv("GROQ_API_KEY", "").strip()
+        if not key or not image_path or not image_path.is_file():
+            return None
+        try:
+            img_bytes = image_path.read_bytes()
+        except OSError:
+            return None
+        if len(img_bytes) < 100:
+            return None
+
+        language = {
+            "en": "English",
+            "hi": "Hindi",
+            "pa": "Punjabi",
+            "bn": "Bengali",
+        }.get(lang, "English")
+        system = (
+            "You are BlindSight, the dedicated visual guide for a blind user. "
+            "Describe only what is physically visible in this camera frame in "
+            "one or two concise spoken sentences under 30 words. Use direct "
+            "anchors such as 'Directly ahead', 'On your left' and 'On your "
+            "right'. Say whether the path is CLEAR or BLOCKED and name immediate "
+            "obstacles or hazards. Never use clock positions, never mention a "
+            "white cane, and never invent anything you cannot see. Always answer "
+            f"in {language}."
+        )
+        configured = os.getenv("GROQ_VISION_MODEL", "").strip()
+        models = [
+            configured,
+            "qwen/qwen3.8-27b",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+        ]
+        seen = set()
+        models = [m for m in models if m and not (m in seen or seen.add(m))]
+        encoded = base64.b64encode(img_bytes).decode("utf-8")
+        for model in models:
+            try:
+                resp = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": model,
+                        "messages": [
+                            {"role": "system", "content": system},
+                            {"role": "user", "content": [
+                                {"type": "text", "text": prompt},
+                                {"type": "image_url", "image_url": {
+                                    "url": "data:image/jpeg;base64," + encoded,
+                                }},
+                            ]},
+                        ],
+                        "temperature": 0.2,
+                        "max_tokens": 220,
+                    },
+                    timeout=10.0,
+                )
+            except Exception as e:
+                print(f"[BlindSight] Groq vision {model} notice: {e}")
+                continue
+            if resp.status_code != 200:
+                print(f"[BlindSight] Groq vision {model} status {resp.status_code}")
+                continue
+            try:
+                choices = resp.json().get("choices") or []
+                content = str(
+                    (choices[0].get("message") or {}).get("content", "")
+                ).strip()
+            except (ValueError, AttributeError, IndexError):
+                content = ""
+            if content:
+                return content
+        return None
+
     def route_command(
         self,
         command: str,
         image_path: Optional[Path] = None,
         has_uploaded_image: bool = False,
         vision_context: str = "",
-        lang: str = "en"
+        lang: str = "en",
+        force_vision: bool = False
     ) -> str:
         """Route user voice command through fast local intent router + Gemini AI reasoning."""
         cmd_clean = self.strip_wake_word(command)
@@ -654,7 +744,10 @@ class JarvisVoiceAssistant:
             r"\bwhat do you see\b",
             r"\bwhat('?s| is) in front\b",
             r"\bwhat('?s| is) (around|ahead)\b",
+            r"\bwhat('?s| is) (in|on) (my|the) camera\b",
+            r"\blook\b[^.?!]*\bcamera\b",
             r"\blook (ahead|around|at this|for me)\b",
+            r"\b(can|could|would) you (see|look)\b",
             r"\bread (this|the label|the sign|text)\b",
             r"\bsamne kya hai\b",
             r"\baage kya hai\b",
@@ -663,7 +756,14 @@ class JarvisVoiceAssistant:
             r"\btasveer dekho\b"
         ]
         is_explicit_scene_query = any(re.search(pat, norm) for pat in scene_patterns)
-        is_scene_query = is_explicit_scene_query or (has_uploaded_image and not cmd_clean)
+        # The gateway tells us when the caller deliberately attached a frame to
+        # a visual request. "Look into my camera" is one of those requests, but
+        # does not match the narrower legacy patterns below.
+        is_scene_query = (
+            force_vision
+            or is_explicit_scene_query
+            or (has_uploaded_image and not cmd_clean)
+        )
 
         if is_scene_query:
             target_image = image_path if (image_path and image_path.is_file()) else (RUNTIME_DIR / "latest.jpg")
@@ -675,8 +775,9 @@ class JarvisVoiceAssistant:
                     return "कैमरा बंद है या कोई तस्वीर नहीं मिली। कृपया अपने स्मार्ट ग्लास या फोन का कैमरा चालू करें ताकि मैं आगे देख सकूँ।"
                 return "The camera is turned off or not sending frames. Please turn on your camera so I can see what is in front of you."
 
+            vision_prompt = cmd_clean or "describe what is in front of me"
             gemini_vision_reply = self.query_gemini(
-                cmd_clean or "describe what is in front of me",
+                vision_prompt,
                 image_path=target_image,
                 is_vision_query=True,
                 vision_context=vision_context,
@@ -685,7 +786,15 @@ class JarvisVoiceAssistant:
             if gemini_vision_reply:
                 return gemini_vision_reply
 
-            return "The camera view is unclear or obstructed. Please proceed with caution." if lang == "en" else "कैमरा दृश्य स्पष्ट नहीं है। कृपया सावधानी से आगे बढ़ें।"
+            groq_vision_reply = self.query_groq_vision(
+                vision_prompt,
+                target_image,
+                lang=lang
+            )
+            if groq_vision_reply:
+                return groq_vision_reply
+
+            return "I could not analyze the camera view. The gateway has no working vision provider." if lang == "en" else "कैमरा दृश्य का विश्लेषण नहीं हो सका। गेटवे पर कोई कार्यशील विज़न सेवा नहीं है।"
 
         # 3. Ultra-Fast Frontier AI Companion via Groq (120B parameter, sub-second latency, zero quota lockout)
         groq_reply = self.query_groq_llm(cmd_clean, lang=lang)

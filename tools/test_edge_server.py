@@ -1481,9 +1481,10 @@ def main() -> int:
 
     check("the web app asks the gateway to answer, using the image-capable route",
           "/api/chat" in vision_text)
-    check("scene description does not use the text-only proxy route",
-          # /api/llm takes no image field, so pointing describeScene at it would
-          # send a question about the path ahead with nothing to look at.
+    check("web scene description uses the gateway's reply-shaped route",
+          # /api/chat returns {reply, image_attached}; /api/llm is the phone's
+          # model-shaped route and now accepts an image too. The browser keeps
+          # the route whose response it can verify, not a route by habit.
           "queryGateway" in vision_text
           and not re.search(r"queryGateway[\s\S]{0,600}?/api/llm", vision_text))
     check("App.tsx reaches the gateway through the service, not by hand",
@@ -2122,6 +2123,201 @@ def main() -> int:
               and re.search(r"\bAQ\.[A-Za-z0-9_-]{40,}\b", bundles) is None)
         check("the built browser bundle calls only the same-origin AI path",
               "/api/ai" in bundles)
+
+    # ------------------------------------------------- keyless camera vision
+    # The Android app no longer ships a provider key. It posts the captured
+    # frame to the gateway's already-authenticated /api/llm route, and the
+    # gateway asks whichever provider it has configured. A reply only counts
+    # when the gateway confirms that it sent that frame to a vision model.
+    camera_env = {
+        name: os.environ.get(name)
+        for name in ("GROQ_API_KEY", "GEMINI_API_KEY", "BLINDSIGHT_AI_PROVIDER")
+    }
+    saved_requests = sys.modules.get("requests")
+    try:
+        class _VisionRequests:
+            RequestException = type("RequestException", (Exception,), {})
+            sent: ClassVar[list] = []
+
+            @classmethod
+            def post(cls, url, **kwargs):
+                cls.sent.append({
+                    "url": url,
+                    "headers": kwargs.get("headers") or {},
+                    "json": kwargs.get("json") or {},
+                    "timeout": kwargs.get("timeout"),
+                })
+                if "generativelanguage.googleapis.com" in url:
+                    payload = {"candidates": [{"content": {"parts": [
+                        {"text": "A chair is on your left."}
+                    ]}}]}
+                else:
+                    payload = {"choices": [{"message": {
+                        "role": "assistant",
+                        "content": "A chair is on your left.",
+                    }}]}
+                return type("Response", (), {
+                    "status_code": 200,
+                    "json": lambda self: payload,
+                })()
+
+        sys.modules["requests"] = _VisionRequests
+        image_url = "data:image/jpeg;base64," + base64.b64encode(FAKE_JPEG).decode()
+        for name in camera_env:
+            os.environ.pop(name, None)
+        r = client.post("/api/llm", json={
+            "prompt": "look into my camera",
+            "image": image_url,
+        })
+        check("keyless vision is refused when the gateway has no provider key",
+              r.status_code == 503
+              and (r.get_json() or {}).get("error") == "no_groq_key",
+              f"got {r.status_code} {str(r.get_json())[:100]}")
+
+        os.environ["GEMINI_API_KEY"] = "gemini_fake_key_for_test_only"
+        os.environ["BLINDSIGHT_AI_PROVIDER"] = "gemini"
+        _VisionRequests.sent = []
+        r = client.post("/api/llm", json={
+            "prompt": "look into my camera",
+            "lang": "pa",
+            "image": image_url,
+        })
+        payload = r.get_json() or {}
+        check("a Gemini-configured gateway answers a phone camera request",
+              r.status_code == 200
+              and payload.get("image_attached") is True
+              and payload.get("provider") == "gemini", str(payload)[:140])
+        call = _VisionRequests.sent[-1] if _VisionRequests.sent else {}
+        parts = call.get("json", {}).get("contents", [{}])[0].get("parts", [])
+        check("the gateway sends the Gemini frame as inline_data",
+              any("inline_data" in part for part in parts)
+              and call.get("headers", {}).get("x-goog-api-key")
+              == "gemini_fake_key_for_test_only", str(call)[:120])
+        check("the gateway tells Gemini the app's chosen language",
+              "Punjabi" in parts[0].get("text", "") if parts else False,
+              str(parts[:1])[:160])
+        check("the Gemini key never appears in the camera response",
+              "gemini_fake_key_for_test_only" not in json.dumps(payload))
+
+        os.environ["GROQ_API_KEY"] = "gsk_fake_key_for_test_only_0000000"
+        os.environ["BLINDSIGHT_AI_PROVIDER"] = "groq"
+        _VisionRequests.sent = []
+        r = client.post("/api/llm", json={
+            "prompt": "look into my camera",
+            "lang": "en",
+            "image": image_url,
+        })
+        payload = r.get_json() or {}
+        check("a Groq-configured gateway answers a phone camera request",
+              r.status_code == 200
+              and payload.get("image_attached") is True
+              and payload.get("provider") == "groq", str(payload)[:140])
+        call = _VisionRequests.sent[-1] if _VisionRequests.sent else {}
+        content = call.get("json", {}).get("messages", [{}, {}])[1].get("content")
+        check("the gateway sends the phone frame as a Groq image_url",
+              isinstance(content, list)
+              and any(part.get("type") == "image_url"
+                      and str(part.get("image_url", {}).get("url", "")).startswith(
+                          "data:image/jpeg;base64,")
+                      for part in content if isinstance(part, dict)),
+              str(content)[:180])
+        check("the gateway uses its own Groq bearer token",
+              call.get("headers", {}).get("Authorization")
+              == "Bearer gsk_fake_key_for_test_only_0000000")
+        check("the Groq key never appears in the camera response",
+              "gsk_fake_key_for_test_only_0000000" not in json.dumps(payload))
+
+        _VisionRequests.sent = []
+        r = client.post("/api/llm", json={
+            "prompt": "look into my camera",
+            "image": "data:image/jpeg;base64,!!!not-base64!!!",
+        })
+        check("a corrupt camera frame is refused before a provider is called",
+              r.status_code == 400
+              and (r.get_json() or {}).get("error") == "invalid_image"
+              and _VisionRequests.sent == [],
+              f"got {r.status_code} {str(r.get_json())[:100]}")
+    finally:
+        for name, value in camera_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        if saved_requests is None:
+            sys.modules.pop("requests", None)
+        else:
+            sys.modules["requests"] = saved_requests
+
+    # /api/chat is the web app's gateway fallback. It used to classify "look
+    # into my camera" as an ordinary text question, store the frame, then answer
+    # without it. The route must pass the frame to its assistant as vision.
+    class _VisionAssistant:
+        def __init__(self):
+            self.calls = []
+
+        def route_command(self, command, **kwargs):
+            self.calls.append({"command": command, **kwargs})
+            return "A chair is on your left."
+
+    original_assistant = server.jarvis_assistant
+    try:
+        fake_assistant = _VisionAssistant()
+        server.jarvis_assistant = fake_assistant
+        r = client.post("/api/chat", json={
+            "prompt": "look into my camera",
+            "lang": "en",
+            "image": image_url,
+        })
+        payload = r.get_json() or {}
+        call = fake_assistant.calls[-1] if fake_assistant.calls else {}
+        check("the gateway treats 'look into my camera' as a vision request",
+              call.get("force_vision") is True
+              and call.get("has_uploaded_image") is True, str(call)[:160])
+        check("the uploaded phone frame is passed to the vision route",
+              call.get("image_path") == server.LATEST_FRAME, str(call)[:160])
+        check("the gateway confirms to the web client that it attached the frame",
+              r.status_code == 200 and payload.get("image_attached") is True,
+              str(payload)[:160])
+    finally:
+        server.jarvis_assistant = original_assistant
+
+    # Source-level phone checks. They run on a machine without the Android SDK
+    # and pin the two app regressions this request is about.
+    android_repo = (
+        REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
+        / "data" / "repository" / "CompanionRepository.kt"
+    ).read_text()
+    android_screen = (
+        REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
+        / "ui" / "BlindSightScreen.kt"
+    ).read_text()
+    check("Android sends a camera frame to the gateway's model route",
+          'put("image", "data:image/jpeg;base64,$imageBase64")' in android_repo
+          and '"$base/api/llm"' in android_repo)
+    check("Android accepts only a reply that confirms image attachment",
+          "json.optBoolean(\"image_attached\", false)" in android_repo)
+    check("Android keeps its gateway bearer token on the gateway call",
+          "attachGatewayAuthorization(this)" in android_repo)
+    check("the glasses chip never shows the raw idle enum",
+          '"Glasses not connected"' in android_screen
+          and '"BT glasses: $linkState"' not in android_screen)
+    check("the glasses chip preserves scanning and connecting states",
+          '"Scanning for glasses"' in android_screen
+          and '"Connecting to glasses"' in android_screen)
+    check("the web app recognises the spoken camera-look request",
+          "'look into my camera'" in (
+              REPO_ROOT / "src" / "services" / "visionAi.ts"
+          ).read_text())
+    jarvis_text = (EDGE_DIR / "jarvis_voice.py").read_text()
+    check("the gateway assistant treats a camera-look phrase as vision",
+          r"\blook\b[^.?!]*\bcamera\b" in jarvis_text)
+    check("the gateway assistant has a Groq multimodal vision fallback",
+          "def query_groq_vision(" in jarvis_text
+          and "groq_vision_reply = self.query_groq_vision(" in jarvis_text)
+    check("an uploaded frame can force the assistant's vision route",
+          "force_vision: bool = False" in jarvis_text
+          and "force_vision=needs_vision and frame_to_use is not None" in
+          (EDGE_DIR / "server.py").read_text())
 
     # ------------------------------------------------------------ front page
     index_source = (REPO_ROOT / "index.html").read_text()

@@ -711,6 +711,37 @@ fun BlindSightScreen(
     }
 }
 
+/**
+ * Human wording for the BLE radio state.
+ *
+ * The raw enum value is useful in logs, but "BT glasses: Idle" reads like a
+ * technical fault and hides the one fact a user needs: whether the glasses are
+ * connected. Scanning and connecting are real in-progress states, so they keep
+ * their own wording rather than being collapsed into "not connected".
+ */
+internal fun glassesConnectionLabel(
+    linkState: String,
+    lastRule: String = "",
+    errorText: String = ""
+): String {
+    val state = linkState.trim().lowercase()
+    val base = when (state) {
+        "connected" -> "Glasses connected"
+        "scanning" -> "Scanning for glasses"
+        "connecting" -> "Connecting to glasses"
+        else -> "Glasses not connected"
+    }
+    // A failure reason is worth keeping, but only for a state where it explains
+    // the label. Reflex-rule text is meaningful once the link is up.
+    val detail = when {
+        state == "connected" && lastRule.isNotBlank() -> lastRule.trim()
+        state == "failed" && errorText.isNotBlank() -> errorText.trim()
+        state == "failed" && lastRule.isNotBlank() -> lastRule.trim()
+        else -> ""
+    }
+    return if (detail.isNotEmpty()) "$base - $detail" else base
+}
+
 @Composable
 private fun GlassesBleChip(
     linkState: String,
@@ -738,11 +769,7 @@ private fun GlassesBleChip(
 
     // The label is the honest state of a real radio link: what was last heard,
     // or why it failed. Never a simulated or optimistic value.
-    val label = when {
-        lastRule.isNotEmpty() -> "BT glasses: $linkState - $lastRule"
-        errorText.isNotEmpty() -> "BT glasses: $linkState - $errorText"
-        else -> "BT glasses: $linkState"
-    }
+    val label = glassesConnectionLabel(linkState, lastRule, errorText)
 
     Row(
         modifier = Modifier
