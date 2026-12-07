@@ -29,6 +29,8 @@ export type GatewayOutcome =
   | 'gateway-declined'
   | 'gateway-engine-missing'
   | 'answered-without-looking'
+  | 'auth-failed'
+  | 'rate-limited'
   | 'empty';
 
 export class VisionAiService {
@@ -111,6 +113,13 @@ export class VisionAiService {
    * address the user actually typed.
    */
   private static readonly EDGE_URL_KEY = 'blindsight_edge_url';
+  /**
+   * The gateway's optional BLINDSIGHT_API_TOKEN, saved by the camera modal.
+   * Read from localStorage only - never from a VITE_ build variable, because Vite
+   * inlines those into the public JavaScript bundle and anyone could read the
+   * token out of the deployed site.
+   */
+  private static readonly EDGE_TOKEN_KEY = 'blindsight_edge_token';
   private static readonly GATEWAY_TIMEOUT_MS = 20000;
 
   /** Why the last gateway attempt did not produce an answer, for honest wording. */
@@ -135,6 +144,12 @@ export class VisionAiService {
    * state of the Vercel-hosted app against a home Pi, and it is not something the
    * user can fix by retrying, so saying "please try again" would be a lie.
    */
+  static getGatewayToken(): string {
+    if (typeof window === 'undefined') return '';
+    const stored = localStorage.getItem(this.EDGE_TOKEN_KEY);
+    return (stored || '').trim();
+  }
+
   static gatewayStatus(): 'unset' | 'blocked' | 'configured' {
     const url = this.getGatewayUrl();
     if (!url) return 'unset';
@@ -170,9 +185,15 @@ export class VisionAiService {
     const ctrl = new AbortController();
     const timer = window.setTimeout(() => ctrl.abort(), this.GATEWAY_TIMEOUT_MS);
     try {
+      const token = this.getGatewayToken();
       const res = await fetch(`${base}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          // Sent only when the visitor saved one. A gateway with no token ignores
+          // the header, so this is safe to include unconditionally when present.
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         // lang is what the gateway replies in; image may be a data URL, which
         // /api/chat strips the prefix from itself.
         body: JSON.stringify({ prompt, lang: langCode, image: imageDataUrl || '' }),
@@ -182,6 +203,16 @@ export class VisionAiService {
       window.clearTimeout(timer);
       const data = await res.json().catch(() => null);
 
+      // Distinct from a refusal: the gateway is there and protecting itself, so the
+      // fix is a token, not a reboot.
+      if (res.status === 401) {
+        this.lastGatewayOutcome = 'auth-failed';
+        return null;
+      }
+      if (res.status === 429) {
+        this.lastGatewayOutcome = 'rate-limited';
+        return null;
+      }
       if (res.status === 503 && data?.error === 'no_groq_key') {
         this.lastGatewayOutcome = 'gateway-has-no-key';
         return null;

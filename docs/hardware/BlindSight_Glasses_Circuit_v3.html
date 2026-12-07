@@ -171,7 +171,7 @@
   <text x="605" y="286" fill="#8b949e" font-size="11" text-anchor="middle">gateway, port 5000</text>
   <text x="605" y="304" fill="#8b949e" font-size="11" text-anchor="middle">YOLOv8n ONNX</text>
   <text x="605" y="322" fill="#8b949e" font-size="11" text-anchor="middle">holds the model key</text>
-  <text x="605" y="344" fill="#f85149" font-size="10.5" text-anchor="middle">plain HTTP · no auth</text>
+  <text x="605" y="344" fill="#f85149" font-size="10.5" text-anchor="middle">plain HTTP · auth optional</text>
   <line x1="348" y1="154" x2="348" y2="200" stroke="#a371f7" stroke-width="0"/>
   <path d="M 430 130 Q 480 220 516 270" fill="none" stroke="#a371f7" stroke-width="3" marker-end="url(#arp)"/>
   <text x="452" y="212" fill="#a371f7" font-size="10.5">Wi-Fi HTTP</text>
@@ -769,7 +769,7 @@ real rather than intended.</p>
 <table>
 <tr><th>Layer</th><th>File / fact</th></tr>
 <tr><td>Web framework</td><td><code>edge_server/server.py</code>, Flask, 19 routes including <code>/health</code>, <code>/analyse</code>, <code>/api/llm</code>, <code>/api/transcribe</code></td></tr>
-<tr><td>How it starts</td><td><code>blindsight-voice.service</code> → <code>ExecStart=…/.venv/bin/python server.py</code>. That is Flask's own development server. <code>gunicorn</code> is listed in <code>requirements.txt</code> and nothing invokes it.</td></tr>
+<tr><td>How it starts</td><td><code>blindsight-voice.service</code> → <code>gunicorn --workers 1 --threads 8 --timeout 120 wsgi:app</code>, via <code>edge_server/wsgi.py</code>. <strong>One worker is not a default to raise:</strong> the gateway keeps the last vision description, the frame timestamp, <code>MIC_LOCK</code>, <code>ASSISTANT_LOCK</code> and the hourly sweeper thread in process memory, so several workers each get their own copy and the locks stop locking. Threads share it. <code>python server.py</code> still works for a bench test and runs Flask's own development server.</td></tr>
 <tr><td>Sandboxing</td><td>the unit sets <code>NoNewPrivileges=true</code> and <code>PrivateTmp=true</code>. It has no <code>EnvironmentFile=</code>, so the key comes from <code>.env</code> loaded by the process.</td></tr>
 <tr><td>Configuration</td><td><code>edge_server/.env</code>, copied from <code>edge_server/.env.example</code>. Loaded via <code>python-dotenv</code>; the import is wrapped in <code>except ImportError: pass</code>, so a Pi installed without requirements silently reads no config.</td></tr>
 <tr><td>Detection model</td><td>YOLOv8n as ONNX, run in a sandboxed subprocess, <code>edge_server/models/yolov8n.onnx</code></td></tr>
@@ -779,16 +779,29 @@ real rather than intended.</p>
 </table>
 
 <div class="bad">
-  <strong>The gateway has no authentication, no rate limiting and no TLS, and this page is the place that says so.</strong>
-  <code>server.py</code> calls <code>app.run(host="0.0.0.0", port=5000)</code> with no <code>ssl_context</code>; no route
-  checks a token; nothing counts requests. Any device that can reach the Pi can call every route, spend the Groq key it
-  holds, and read the frames it keeps. Earlier revisions of the project documentation described authenticated,
-  certificate-protected endpoints, a script that generated a self-signed certificate, and a gunicorn service; none of
-  that exists in the repository and all of it has been withdrawn from
-  <code>docs/PROJECT_REPORT.md</code>.
-  <code>BLINDSIGHT_API_TOKEN</code> and <code>BLINDSIGHT_CHAT_RATE_LIMIT</code> were
-  documented in <code>.env.example</code> for that reason and are now removed; CI fails if a documented variable is
-  read by nothing. Keeping the Pi on a trusted home network is currently the only mitigation.
+  <strong>The gateway is open by default and there is still no TLS.</strong>
+  <code>server.py</code> binds plain HTTP on <code>0.0.0.0:5000</code> with no <code>ssl_context</code>, and no
+  certificate code exists anywhere in the repository. Left unconfigured, any device that can reach the Pi can call
+  every route, spend the Groq key it holds, and read the frames it keeps. It prints which protections are active on
+  every boot, so leaving them off is a choice someone made rather than a default nobody noticed.
+  <br /><br />
+  Two protections are implemented and <strong>off unless you set them</strong>, so upgrading cannot break a working
+  install. <code>BLINDSIGHT_API_TOKEN</code> puts a bearer token on the ten routes that spend money or expose
+  something private — <code>/api/chat</code>, <code>/api/llm</code>, <code>/api/transcribe</code>,
+  <code>/api/voice</code>, <code>/api/listen</code>, <code>/api/tts</code>, <code>/api/upload-frame</code>,
+  <code>/api/latest-frame</code>, <code>/latest_frame</code> and <code>/analyse</code> — while <code>/health</code>
+  stays open so a status check can tell "offline" from "wrong token".
+  <code>BLINDSIGHT_CHAT_RATE_LIMIT</code> caps POSTs per minute per address and answers 429 with a
+  <code>Retry-After</code> header; GETs are exempt, because the camera view polls
+  <code>/api/latest-frame</code> about 50 times a minute. Both variables were documented in
+  <code>.env.example</code> for a long time and read by nothing, which is worse than absent: copying the template
+  implied protection that did not exist. CI now fails if a documented variable is not read, and fails if either of
+  these is listed while unenforced or enforced while undocumented.
+  <br /><br />
+  <strong>Read this before enabling the token.</strong> The web app can send one — save it in the edge camera modal
+  beside the address. The Android app has the code to send one but no settings field to put it in, so with a token
+  set the phone stops reaching the protected routes and falls back to its offline answers. Do not enable it on an
+  install that depends on the phone. And a token is not encryption: it still travels in clear text over the LAN.
 </div>
 <div class="warn">
   <strong>Two consequences that come from browser rules, not from our code.</strong> A phone browser exposes microphone

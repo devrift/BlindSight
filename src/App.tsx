@@ -97,6 +97,20 @@ function unavailableReply(
       : 'Your BlindSight gateway is not answering. Check that the Raspberry Pi is switched on and on this same network.';
   }
 
+  // The gateway is there and protecting itself. The fix is a token, not a reboot,
+  // and "the gateway is not answering" would send the visitor to check the wrong thing.
+  if (gateway.outcome === 'auth-failed') {
+    return hi
+      ? 'आपका गेटवे सुरक्षित है और इस ऐप के पास सही टोकन नहीं है। कैमरा मोडल में वही टोकन सहेजें जो गेटवे की .env में BLINDSIGHT_API_TOKEN के रूप में है।'
+      : 'Your gateway is protected and this app does not have the right token. Save the same token in the camera modal that the gateway has as BLINDSIGHT_API_TOKEN in its .env.';
+  }
+
+  if (gateway.outcome === 'rate-limited') {
+    return hi
+      ? 'गेटवे ने कुछ देर के लिए अनुरोध रोक दिए हैं, क्योंकि एक मिनट में बहुत अधिक पूछा गया। थोड़ी देर में फिर कोशिश करें।'
+      : 'The gateway has paused requests from this device for a moment, because too many were sent in a minute. Please wait and try again.';
+  }
+
   if (gateway.outcome === 'gateway-declined') {
     return hi
       ? 'गेटवे ने अनुरोध अस्वीकार कर दिया - संभवतः प्रश्न या चित्र उसके आकार की सीमा से बड़ा है।'

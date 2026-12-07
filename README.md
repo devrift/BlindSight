@@ -181,8 +181,18 @@ figures, not measurements.
 ### Edge Intelligence Gateway
 ```bash
 pip install -r edge_server/requirements.txt
-python edge_server/server.py # Starts Flask gateway on 0.0.0.0:5000
+python edge_server/server.py      # bench test: Flask's own server on 0.0.0.0:5000
+
+# as a service (what blindsight-voice.service runs):
+gunicorn --workers 1 --threads 8 --timeout 120 wsgi:app   # from inside edge_server/
 ```
+
+`--workers 1` is a requirement, not a tuning choice. The gateway keeps the last
+vision description, the frame timestamp, `MIC_LOCK`, `ASSISTANT_LOCK` and the
+hourly sweeper thread in process memory, so extra workers each get their own copy
+and the locks stop locking. Threads share it. `edge_server/wsgi.py` also starts
+the wake-word microphone listener, which `python server.py` starts from its
+`__main__` block — code gunicorn never runs.
 
 The gateway is the only component that should hold a model API key. Put it in an
 untracked `.env` beside `edge_server/server.py`:
@@ -191,6 +201,28 @@ untracked `.env` beside `edge_server/server.py`:
 GROQ_API_KEY=gsk_your_own_key   # enables /api/llm and /api/transcribe
 GEMINI_API_KEY=your_own_key     # enables gateway-side scene vision
 ```
+
+**The gateway is open by default and serves plain HTTP.** Anything that can reach
+the Pi can call every route and spend that key. Two protections exist and stay off
+until you set them, so enabling them is a choice rather than a surprise:
+
+```bash
+BLINDSIGHT_API_TOKEN=a_long_random_string   # bearer token on the 10 sensitive routes
+BLINDSIGHT_CHAT_RATE_LIMIT=20               # POSTs per minute per address, then 429
+```
+
+`/health` stays open either way and reports `auth_required` and
+`rate_limit_per_minute`, so a client can tell "offline" from "wrong token". The web
+app has a field for the token in its edge camera modal. **The Android app does not
+yet** — it can send one but has no settings input to store it in, so with a token
+set the phone falls back to its offline answers. Do not enable the token on an
+install that depends on the phone. And a token is not encryption: without TLS it
+still crosses the LAN in clear text.
+
+Both variables were documented here for a long time and read by nothing at all,
+which is worse than absent: copying the template implied protection that did not
+exist. `tools/test_edge_server.py` now fails if a documented variable is unread,
+and fails if either is listed while unenforced or enforced while undocumented.
 
 The phone carries no key. When it has none in its settings it asks the gateway on
 `/api/llm`, so a published APK contains no credential to extract; without a

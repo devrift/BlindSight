@@ -291,14 +291,46 @@ def main() -> int:
     check("the diagram claims gunicorn only if the service starts it",
           "gunicorn" in unit or "systemd service with gunicorn" not in diagram,
           "ExecStart runs python server.py")
-    check("the diagram says gunicorn is declared but never invoked",
-          "gunicorn" in unit or "nothing invokes it" in pi_section,
-          "requirements.txt declares gunicorn and no ExecStart uses it")
-    check("the diagram states plainly that the gateway has no authentication",
-          "no authentication" in diagram)
-    check("the diagram does not resurrect the phantom security variables",
-          "BLINDSIGHT_API_TOKEN" in diagram,
-          "the diagram should record why that variable was removed")
+    # Tied to the unit in both directions. The diagram described Flask's development
+    # server accurately while the unit ran it, and would have gone on describing it
+    # after the unit moved to gunicorn - a documentation claim that only fails when
+    # someone remembers to check it is not a check.
+    if "gunicorn" in unit:
+        check("the diagram names the entry point the service actually starts",
+              "wsgi:app" in diagram, "the unit runs gunicorn wsgi:app")
+        check("the diagram explains why the service is pinned to one worker",
+              "--workers 1" in diagram and "locks stop locking" in diagram,
+              "the gateway keeps MIC_LOCK, ASSISTANT_LOCK and the frame store in "
+              "process memory, so extra workers silently break them")
+    else:
+        check("the diagram does not claim a gunicorn service the unit does not run",
+              "wsgi:app" not in diagram)
+
+    # Same treatment for authentication, which is now implemented but off by default.
+    # The earlier version demanded the flat phrase "no authentication", so it would
+    # have kept passing on a diagram denying a protection the gateway can provide.
+    auth_implemented = ("BLINDSIGHT_API_TOKEN" in server
+                        and "enforce_access_policy" in server)
+    if auth_implemented:
+        check("the diagram says the gateway is open by default, not that it has no auth",
+              "open by default" in diagram,
+              "BLINDSIGHT_API_TOKEN is enforced by enforce_access_policy()")
+        check("the diagram names the token variable and a route it covers",
+              "BLINDSIGHT_API_TOKEN" in diagram and "/api/latest-frame" in diagram)
+        check("the diagram names the rate-limit variable",
+              "BLINDSIGHT_CHAT_RATE_LIMIT" in diagram)
+        check("the diagram warns that the Android app cannot send a token yet",
+              "no settings field" in diagram,
+              "enabling it would silently drop the phone to its offline answers")
+        check("the diagram says a token is not encryption",
+              "not encryption" in diagram,
+              "the token still crosses the LAN in clear text without TLS")
+    else:
+        check("the diagram states plainly that the gateway has no authentication",
+              "no authentication" in diagram)
+    check("the diagram records that the security variables were once phantom",
+          "read by nothing" in diagram,
+          "both were documented and unenforced, which reads as protection")
 
     # The web app has no gateway client. If that changes the note should too, but
     # until then the diagram must not imply the PWA is wired to the Pi.

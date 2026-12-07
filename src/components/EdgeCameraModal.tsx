@@ -13,6 +13,10 @@ import { X, Video, VideoOff, Save } from 'lucide-react';
  */
 
 const URL_KEY = 'blindsight_edge_url';
+// The gateway's optional BLINDSIGHT_API_TOKEN. Held in localStorage and never
+// in a VITE_ build variable: Vite inlines those into the public JavaScript
+// bundle, which is how the model key this project removed got exposed.
+const TOKEN_KEY = 'blindsight_edge_token';
 const DEFAULT_URL = 'http://192.168.1.100:5000';
 const POLL_MS = 1200;
 const FETCH_TIMEOUT_MS = 1500;
@@ -35,6 +39,9 @@ export const EdgeCameraModal: React.FC<Props> = ({ isOpen, onClose, isDarkMode }
     () => localStorage.getItem(URL_KEY) || DEFAULT_URL,
   );
   const [draft, setDraft] = useState(edgeUrl);
+  const [tokenDraft, setTokenDraft] = useState<string>(
+    () => localStorage.getItem(TOKEN_KEY) || '',
+  );
   const [state, setState] = useState<CamState>({ kind: 'idle' });
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -217,12 +224,32 @@ export const EdgeCameraModal: React.FC<Props> = ({ isOpen, onClose, isDarkMode }
               fontSize: 13,
             }}
           />
+          <input
+            type="password"
+            value={tokenDraft}
+            onChange={(e) => setTokenDraft(e.target.value)}
+            placeholder="Gateway token (only if the Pi asks for one)"
+            aria-label="Gateway access token"
+            autoComplete="off"
+            style={{
+              width: 190,
+              borderRadius: 10,
+              border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.25)' : 'rgba(10,25,52,0.25)'}`,
+              background: 'transparent',
+              color: textColor,
+              padding: '8px 10px',
+              fontSize: 13,
+            }}
+          />
           <button
             type="button"
             onClick={() => {
               const clean = draft.trim().replace(/\/$/, '');
               setEdgeUrl(clean);
               localStorage.setItem(URL_KEY, clean);
+              const cleanToken = tokenDraft.trim();
+              if (cleanToken) localStorage.setItem(TOKEN_KEY, cleanToken);
+              else localStorage.removeItem(TOKEN_KEY);
             }}
             style={{
               display: 'flex',
@@ -241,8 +268,10 @@ export const EdgeCameraModal: React.FC<Props> = ({ isOpen, onClose, isDarkMode }
           </button>
         </div>
         <p style={{ color: subColor, fontSize: 12, marginTop: 6 }}>
-          The URL is saved on this phone only. The Pi prints it when the edge
-          server starts.
+          The URL and the token are saved on this phone only. The Pi prints the URL
+          when the edge server starts. Leave the token empty unless the gateway has
+          BLINDSIGHT_API_TOKEN set - it starts on every boot saying whether it is
+          open or protected.
         </p>
       </div>
     </div>

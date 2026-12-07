@@ -974,7 +974,8 @@ def main() -> int:
             key = text.partition("=")[0].strip()
             # Read means the gateway looks the name up in its environment.
             if not re.search(rf"""getenv\(\s*["']{re.escape(key)}["']"""
-                             rf"""|environ(?:\.get)?[\[(]\s*["']{re.escape(key)}["']""",
+                             rf"""|environ(?:\.get)?[\[(]\s*["']{re.escape(key)}["']"""
+                             rf"""|_configured_key\(\s*["']{re.escape(key)}["']""",
                              gateway_source):
                 phantom.append(key)
         check("every gateway variable in the template is read by the gateway",
@@ -988,9 +989,26 @@ def main() -> int:
             text = line.strip()
             if text and not text.startswith("#") and "=" in text:
                 gateway_keys.add(text.partition("=")[0].strip())
-        check("the gateway template does not resurrect the phantom security knobs",
-              not gateway_keys & {"BLINDSIGHT_API_TOKEN", "BLINDSIGHT_CHAT_RATE_LIMIT"},
-              f"phantom security knobs: {sorted(gateway_keys)}")
+        # These two were phantom once - documented and read by nothing - so the
+        # check was a flat ban. They are implemented now, in
+        # enforce_access_policy(), so the check runs in both directions instead:
+        # the template may list them only while the server enforces them, and while
+        # the server enforces them the template must document them. Deleting the
+        # implementation later therefore fails here rather than silently returning
+        # the gateway to advertising protection it does not have.
+        server_source = (EDGE_DIR / "server.py").read_text()
+        security_knobs = {
+            "BLINDSIGHT_API_TOKEN": "enforce_access_policy",
+            "BLINDSIGHT_CHAT_RATE_LIMIT": "_rate_limit_per_minute",
+        }
+        for knob, implementation in security_knobs.items():
+            implemented = implementation in server_source and knob in server_source
+            documented = knob in gateway_keys
+            check(f"{knob} is documented exactly while it is implemented",
+                  implemented == documented,
+                  f"implemented={implemented} documented={documented} - a knob "
+                  "listed without being enforced is the phantom bug returning, and "
+                  "one enforced without being listed is undiscoverable")
 
     # .env is only read at all if python-dotenv is installed: jarvis_voice.py wraps
     # the import in "except ImportError: pass", so a Pi built from requirements.txt
@@ -1252,7 +1270,8 @@ def main() -> int:
     assert union, "GatewayOutcome union not found in visionAi.ts"
     outcomes = set(re.findall(r"'([a-z][a-z-]*)'", union.group(1)))
     explained = {"blocked", "answered-without-looking", "gateway-has-no-key",
-                 "gateway-engine-missing", "unreachable", "gateway-declined"}
+                 "gateway-engine-missing", "unreachable", "gateway-declined",
+                 "auth-failed", "rate-limited"}
     # These four share wording on purpose: 'not-tried' and 'ok' are not failures,
     # 'unset' is covered by the missing-key branch, and 'empty' by the generic one.
     shared = {"not-tried", "ok", "unset", "empty"}
@@ -1347,6 +1366,208 @@ def main() -> int:
     check("a certificate generator is claimed only if one exists",
           "openssl" in server_source or "generates self-signed HTTPS" not in report_text,
           "no TLS or certificate code exists in the tree")
+
+    # ------------------------------------------------- optional access policy
+    # BLINDSIGHT_API_TOKEN and BLINDSIGHT_CHAT_RATE_LIMIT were documented for a
+    # long time and read by nothing, so the gateway looked protected and was open.
+    # They are implemented now. These exercise the real routes through the Flask
+    # client rather than reading source text, because a policy that parses correctly
+    # and does not fire is exactly the bug being fixed.
+    registered = {str(r) for r in app.url_map.iter_rules()}
+    # Public on purpose: liveness, static assets, the spoken clips, and the APK the
+    # phone downloads to update itself. Anything else must be a deliberate choice.
+    public_routes = {
+        "/health", "/api/health", "/api/status",
+        "/static/<path:filename>", "/audio/<path:filename>",
+        "/BlindSight.apk", "/BlindSight-v1.0.0.apk", "/BlindSight-testing.apk",
+        "/download/apk",
+    }
+    unclassified = registered - server.PROTECTED_ROUTES - public_routes
+    check("every route is either protected or deliberately public",
+          not unclassified,
+          f"a new route shipped without deciding: {sorted(unclassified)}")
+    check("no protected route is stale",
+          server.PROTECTED_ROUTES <= registered,
+          f"not registered: {sorted(server.PROTECTED_ROUTES - registered)}")
+    check("the routes that spend the key or expose a frame are the protected ones",
+          {"/api/chat", "/api/llm", "/api/transcribe", "/api/latest-frame",
+           "/analyse"} <= server.PROTECTED_ROUTES)
+    check("health stays public so a status check can tell offline from unauthorised",
+          not ({"/health", "/api/health"} & server.PROTECTED_ROUTES))
+    # Pinned to the call site, not the word: the comment above it explains why
+    # compare_digest is used, so a mutation back to == leaves the word in the file
+    # and a substring test passes. Tried, and it did.
+    check("the token is compared with a constant-time helper, not ==",
+          re.search(r"hmac\.compare_digest\(\s*supplied",
+                    (EDGE_DIR / "server.py").read_text()) is not None,
+          "a == comparison short-circuits on the first differing byte")
+
+    saved_token = os.environ.pop("BLINDSIGHT_API_TOKEN", None)
+    saved_limit = os.environ.pop("BLINDSIGHT_CHAT_RATE_LIMIT", None)
+    try:
+        # Open by default: upgrading the gateway must not break a working install.
+        server._rate_hits.clear()
+        r = client.post("/api/chat", json={"prompt": "hello"})
+        check("an unconfigured gateway does not start returning 401",
+              r.status_code != 401, f"got {r.status_code}")
+        check("/health reports that the gateway is open",
+              client.get("/health").get_json().get("auth_required") is False)
+
+        os.environ["BLINDSIGHT_API_TOKEN"] = "none"
+        check("a placeholder token means open, not a token equal to 'none'",
+              client.get("/health").get_json().get("auth_required") is False
+              and client.post("/api/chat", json={"prompt": "hi"}).status_code != 401)
+
+        os.environ["BLINDSIGHT_API_TOKEN"] = "tok_test_secret"
+        body = {"prompt": "what is ahead of me"}
+        check("a protected route refuses a request with no token",
+              client.post("/api/chat", json=body).status_code == 401)
+        check("a protected route refuses the wrong token",
+              client.post("/api/chat", json=body,
+                          headers={"Authorization": "Bearer tok_wrong"}).status_code == 401)
+        check("the refusal says what to do about it",
+              "BLINDSIGHT_API_TOKEN" in str(
+                  client.post("/api/chat", json=body).get_json()))
+        check("the right token in an Authorization header is accepted",
+              client.post("/api/chat", json=body,
+                          headers={"Authorization": "Bearer tok_test_secret"}
+                          ).status_code != 401)
+        check("the right token in the alternative header is accepted",
+              client.post("/api/chat", json=body,
+                          headers={"X-BlindSight-Token": "tok_test_secret"}
+                          ).status_code != 401)
+        check("health still answers with no token while auth is on",
+              client.get("/health").status_code == 200)
+        check("a CORS preflight is not turned into a 401",
+              client.options("/api/chat").status_code != 401,
+              "the browser would report a network error instead of the real cause")
+        check("/health reports that auth is now required",
+              client.get("/health").get_json().get("auth_required") is True)
+
+        # Rate limiting, on the same client.
+        os.environ["BLINDSIGHT_CHAT_RATE_LIMIT"] = "3"
+        server._rate_hits.clear()
+        codes = [client.post("/api/chat", json=body,
+                             headers={"Authorization": "Bearer tok_test_secret"}
+                             ).status_code for _ in range(5)]
+        check("the limit allows its own count and then answers 429",
+              codes[:3] == [200, 200, 200] and codes[3:] == [429, 429], f"{codes}")
+        blocked = client.post("/api/chat", json=body,
+                              headers={"Authorization": "Bearer tok_test_secret"})
+        check("a 429 carries Retry-After so a caller can wait instead of guessing",
+              int(blocked.headers.get("Retry-After", "0")) > 0)
+        check("a 429 says how many requests are allowed",
+              "3 requests a minute" in str(blocked.get_json()))
+        check("GETs are exempt, so the camera poll is not throttled by a chat limit",
+              all(client.get("/health").status_code == 200 for _ in range(6)))
+        os.environ["BLINDSIGHT_CHAT_RATE_LIMIT"] = "not-a-number"
+        check("an unparsable limit disables limiting rather than blocking everything",
+              client.get("/health").get_json().get("rate_limit_per_minute") == 0)
+        os.environ["BLINDSIGHT_CHAT_RATE_LIMIT"] = "0"
+        check("a limit of 0 means no limit",
+              client.get("/health").get_json().get("rate_limit_per_minute") == 0)
+    finally:
+        server._rate_hits.clear()
+        for name, saved in (("BLINDSIGHT_API_TOKEN", saved_token),
+                            ("BLINDSIGHT_CHAT_RATE_LIMIT", saved_limit)):
+            if saved is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = saved
+
+    # --------------------------------------------------- production entry point
+    # requirements.txt has declared gunicorn for a long time and nothing invoked it,
+    # while the report described a gunicorn service. wsgi.py is that entry point now.
+    # The trap it has to avoid: the wake-word microphone listener used to start only
+    # inside server.py's __main__ block, which gunicorn never executes, so switching
+    # the unit to gunicorn would have silently made the gateway deaf.
+    wsgi = EDGE_DIR / "wsgi.py"
+    check("a gunicorn entry point exists", wsgi.is_file())
+    if wsgi.is_file():
+        wsgi_text = wsgi.read_text()
+        check("the gunicorn entry point exposes the Flask app",
+              re.search(r"^app\s*=\s*server\.app", wsgi_text, re.MULTILINE) is not None)
+        for needed, why in (("announce_access_policy",
+                             "a gunicorn start would not say whether it is open"),
+                            ("start_voice_listener",
+                             "a gunicorn start would silently lose the wake-word mic")):
+            # An uncommented call at statement level. "# server.start_voice_listener()"
+            # contains the name, so a substring test passed a mutation that removed it.
+            check(f"wsgi.py calls {needed}",
+                  re.search(rf"^\s*server\.{needed}\(\)", wsgi_text,
+                            re.MULTILINE) is not None, why)
+        check("both entry points share one voice-listener start, so neither can drift",
+              "start_voice_listener" in (EDGE_DIR / "server.py").read_text())
+        # Whitespace-normalised: the explanation is prose and wraps, so a phrase
+        # split across two lines is not a missing phrase.
+        wsgi_flat = re.sub(r"\s+", " ", wsgi_text)
+        check("the one-worker requirement is written down where it can be read",
+              "--workers 1" in wsgi_flat and "process memory" in wsgi_flat,
+              "several workers each get their own MIC_LOCK, ASSISTANT_LOCK and "
+              "frame store, so the locks stop locking")
+
+    unit_text = (EDGE_DIR / "blindsight-voice.service").read_text()
+    check("the systemd service starts gunicorn rather than Flask's dev server",
+          "gunicorn" in unit_text and "wsgi:app" in unit_text,
+          "ExecStart must not be `python server.py`")
+    # Read out of ExecStart only. The unit carries a comment explaining the
+    # one-worker rule, so "--workers 1" survives a mutation to --workers 4 and a
+    # whole-file substring test passed it.
+    exec_start = re.search(r"ExecStart=(.*?)(?=\n[A-Z]\w+=|\n\[|\Z)", unit_text,
+                           re.DOTALL)
+    check("the unit has an ExecStart line to read", exec_start is not None)
+    check("the service pins one worker, because the gateway keeps state in memory",
+          exec_start is not None and "--workers 1" in exec_start.group(1),
+          f"ExecStart says: {exec_start.group(1).split() if exec_start else None}")
+    check("the service raises the timeout above gunicorn's 30 s default",
+          re.search(r"--timeout\s+(\d+)", unit_text) is not None
+          and int(re.search(r"--timeout\s+(\d+)", unit_text).group(1)) > 30,
+          "a YOLOv8n frame is ~1.5 s and a cloud call is longer")
+    check("the service loads .env itself, not only through python-dotenv",
+          "EnvironmentFile=" in unit_text)
+
+    # ------------------------------------------------------- model path override
+    # A bad override used to return None immediately and skip the built-in search,
+    # silently disabling detection - and the old template shipped the value
+    # "default", so copying it turned Tier-1 vision off with no error anywhere.
+    # importlib is already imported at module level; a local import here would
+    # shadow it for the whole function and break the earlier spec_from_file_location
+    # call. Ruff flagged it as F823 and the run died with UnboundLocalError.
+    if str(EDGE_DIR) not in sys.path:
+        sys.path.insert(0, str(EDGE_DIR))
+    vision_ai = importlib.import_module("vision_ai")
+    # The repository ships no model - setup_local_ai.sh downloads one - so
+    # get_model_path() returns None here and a comparison of None == None passed
+    # every mutation. Create a stand-in for the duration so the check has something
+    # to find, then remove it.
+    model_dir = EDGE_DIR / "models"
+    stand_in = model_dir / "yolov8n.onnx"
+    created = not stand_in.exists()
+    saved_model = os.environ.get("BLINDSIGHT_MODEL_PATH")
+    try:
+        if created:
+            model_dir.mkdir(parents=True, exist_ok=True)
+            stand_in.write_bytes(b"stand-in for the check, not a real ONNX model")
+        real_model = vision_ai.get_model_path()
+        check("the model search finds a model that is actually there",
+              real_model == stand_in.resolve() or real_model == stand_in,
+              f"got {real_model} - without this the checks below prove nothing")
+        for bad in ("/nonexistent/yolov8n.onnx", "default", "none"):
+            os.environ["BLINDSIGHT_MODEL_PATH"] = bad
+            check(f"a bad BLINDSIGHT_MODEL_PATH={bad!r} still finds the real model",
+                  vision_ai.get_model_path() == real_model,
+                  f"got {vision_ai.get_model_path()} - detection would be silently off")
+        good = stand_in.resolve()
+        os.environ["BLINDSIGHT_MODEL_PATH"] = str(good)
+        check("a valid BLINDSIGHT_MODEL_PATH override is honoured",
+              vision_ai.get_model_path() == good)
+    finally:
+        if saved_model is None:
+            os.environ.pop("BLINDSIGHT_MODEL_PATH", None)
+        else:
+            os.environ["BLINDSIGHT_MODEL_PATH"] = saved_model
+        if created:
+            stand_in.unlink(missing_ok=True)
 
     # ---------------------------------------------------------------- report
     failures = [r for r in RESULTS if not r[1].startswith("PASS")]

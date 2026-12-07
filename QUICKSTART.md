@@ -65,9 +65,19 @@ Keep the window/terminal open while using the app.
    then restart `python edge_server/server.py`. `python-dotenv` is in that list
    and it matters: the `.env` loader is wrapped in `except ImportError: pass`, so
    without it the gateway starts, looks configured, and never reads the file.
+   To run it as a proper service instead of a bench test, use
+   `gunicorn --workers 1 --threads 8 --timeout 120 wsgi:app` from inside
+   `edge_server/` — that is what `blindsight-voice.service` does. One worker only:
+   the gateway keeps its locks and its last frame in process memory.
 
 Without a key the app still works; cloud questions get an honest
 `503 no_groq_key` rather than an invented answer.
+
+The gateway is **open to your whole network** and serves plain HTTP until you set
+`BLINDSIGHT_API_TOKEN` and `BLINDSIGHT_CHAT_RATE_LIMIT` in that same `.env`. It
+prints on every start which of the two are active. Before turning the token on,
+read the warning in `README.md`: the web app can send one, the Android app cannot
+yet, so enabling it drops the phone to its offline answers.
 
 ## Using Antigravity or another editor?
 

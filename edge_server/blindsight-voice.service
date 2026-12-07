@@ -1,5 +1,5 @@
 [Unit]
-Description=BlindSight Voice AI (local, no API keys)
+Description=BlindSight edge gateway (YOLOv8n vision, voice, model-key proxy)
 After=network-online.target ollama.service
 Wants=network-online.target
 
@@ -8,7 +8,38 @@ Type=simple
 User=pi
 WorkingDirectory=/home/pi/BlindSight/edge_server
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/home/pi/BlindSight/edge_server/.venv/bin/python server.py
+
+# Loaded by systemd as well as by the process, so the gateway is configured even on
+# a machine where python-dotenv is missing. The leading "-" means a missing file is
+# not fatal: an unconfigured gateway still starts and says so, rather than failing
+# to boot. Values here take precedence, because load_dotenv does not override an
+# environment variable that is already set.
+EnvironmentFile=-/home/pi/BlindSight/edge_server/.env
+
+# gunicorn, which requirements.txt has declared for a long time without anything
+# invoking it. Flask's own development server is what `python server.py` runs and
+# is fine for a bench test, but it is not what Flask recommends for a service a
+# blind pedestrian depends on.
+#
+# --workers 1 IS NOT A DEFAULT TO RAISE. The gateway keeps state in process memory:
+# the last vision description, the frame timestamp, MIC_LOCK serialising overlapping
+# microphone requests, ASSISTANT_LOCK keeping one conversation at a time, and the
+# hourly TTL sweeper thread. Several workers each get their own copy, so the locks
+# stop locking, a frame stored by one worker is invisible to the next, and every
+# worker starts its own microphone listener fighting over one device. Threads share
+# that memory, which is what --threads is for.
+#
+# --timeout 120 because a YOLOv8n frame takes about 1.5 s on a Pi and a cloud model
+# call takes longer; gunicorn's 30 s default would kill a worker mid-answer.
+ExecStart=/home/pi/BlindSight/edge_server/.venv/bin/gunicorn \
+    --workers 1 \
+    --threads 8 \
+    --bind 0.0.0.0:5000 \
+    --timeout 120 \
+    --access-logfile - \
+    --error-logfile - \
+    wsgi:app
+
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
