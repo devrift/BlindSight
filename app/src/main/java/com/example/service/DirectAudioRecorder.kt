@@ -326,7 +326,21 @@ class DirectAudioRecorder(
                             break
                         }
                     } else if (read < 0) {
+                        // The microphone stopped producing samples. Finish the
+                        // capture so the UI cannot stay stuck on "Listening…"
+                        // forever; the normal transcription path will report
+                        // whether any usable audio was recorded.
+                        Log.w(tag, "AudioRecord read failed with code $read")
+                        mainHandler.post { onSilenceDetected?.invoke() }
                         break
+                    } else {
+                        // A zero-length read is not an error, but yielding avoids
+                        // a busy spin while the audio pipeline settles.
+                        try {
+                            Thread.sleep(5)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
                     }
                 }
             }

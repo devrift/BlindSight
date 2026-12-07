@@ -1141,6 +1141,88 @@ def main() -> int:
     check("the gateway env example tells you to generate one",
           "secrets.token_urlsafe" in env_text)
 
+    # ----------------------------------------------- Android microphone contract
+    # The microphone failures were in the phone path: a keyless tap-to-speak
+    # stopped before the gateway route, AudioRecord was opened while Android's
+    # recognizer still owned the mic, and callbacks from old sessions restarted
+    # the recognizer in a loop. These source checks keep those regressions out
+    # of the APK even on a runner that cannot install the Android SDK.
+    speech_helper_file = app_java / "service" / "SpeechRecognizerHelper.kt"
+    recorder_file = app_java / "service" / "DirectAudioRecorder.kt"
+    assert speech_helper_file.is_file(), "SpeechRecognizerHelper.kt is missing"
+    assert recorder_file.is_file(), "DirectAudioRecorder.kt is missing"
+    helper_text = speech_helper_file.read_text()
+    recorder_text = recorder_file.read_text()
+
+    keyless_gateway_return = (
+        "// The normal phone path: no provider credential is stored on device.\n"
+        "        transcribeWithGateway(wavBytes, lang)"
+    )
+    check("a keyless phone transcribes through the gateway route",
+          "/api/transcribe" in kotlin and keyless_gateway_return in kotlin)
+    transcribe_body = kotlin[
+        kotlin.index("    suspend fun transcribeSpeech("):
+        kotlin.index("    // --- Google Gemini Multimodal Vision API ---")
+    ]
+    check("transcription no longer stops at a missing Groq key",
+          "if (apiKey.isBlank())" not in transcribe_body
+          and not re.search(r"apiKey\.isBlank\(\)\s*\|\|\s*wavBytes\.size\s*<\s*400",
+                            transcribe_body))
+    check("transcription reports service success separately from empty words",
+          "serviceSucceeded" in kotlin and "speech-to-text is unavailable" in view_model_text)
+    check("the app does not blame the user for a transcription outage",
+          "I didn't hear anything" in view_model_text
+          and "I recorded your voice, but speech-to-text is unavailable" in view_model_text)
+    check("tap-to-speak prefers the platform recognizer that needs no key",
+          "startSystemCommandCapture()" in view_model_text
+          and "SpeechRecognizer.isRecognitionAvailable" in helper_text)
+    check("a tap reuses an active recognizer instead of restarting it",
+          "forceRestart = false" in view_model_text)
+    check("a system-recognizer command cannot listen forever",
+          view_model_text.count("armSystemCommandTimeout()") >= 3
+          and "systemCommandGeneration" in view_model_text
+          and "delay(15000L)" in view_model_text)
+    check("a command timeout returns to wake-word listening",
+          "private fun resumeWakeWordAfterCommand()" in view_model_text
+          and "generation == systemCommandGeneration" in view_model_text)
+    check("AudioRecord starts only after recognizer release",
+          "helper.pauseListening { beginDirectRecording(generation) }" in view_model_text
+          and "completePendingPauses()" in helper_text)
+    end_of_speech = re.search(
+        r"override fun onEndOfSpeech\(\) \{.*?(?=override fun onError)",
+        helper_text, re.DOTALL)
+    check("end-of-speech does not open the recorder while results are pending",
+          end_of_speech is not None
+          and "completePendingPauses()" not in end_of_speech.group(0))
+    check("a pause after end-of-speech still waits for the final result",
+          "awaitingFinalResult = true" in helper_text
+          and "val needsReleaseWait = isListening || recognitionSessionActive ||\n"
+              "                stopInProgress || awaitingFinalResult" in helper_text)
+    ready = re.search(
+        r"override fun onReadyForSpeech\(.*?(?=override fun onBeginningOfSpeech)",
+        helper_text, re.DOTALL)
+    check("a ready-then-failing recognizer still backs off",
+          ready is not None and "transientErrorCount = 0" not in ready.group(0),
+          "resetting transient errors on every ready makes a server outage loop at 500 ms")
+    check("the recognizer handoff has a timeout, not a permanent wait",
+          "armPauseTimeout()" in helper_text and "pauseTimeoutRunnable" in helper_text)
+    check("restart callbacks are coalesced to one pending restart",
+          "if (isListening || restartRunnable != null) return" in helper_text)
+    check("stale callbacks cannot reset a newer microphone session",
+          "sessionGeneration" in helper_text
+          and "generation == sessionGeneration" in helper_text)
+    check("repeated recognizer failures back off and stop flapping",
+          "scheduleRecoveryRestart()" in helper_text
+          and "transientErrorCount > 5" in helper_text)
+    check("stopping a system-recognizer command still delivers the words",
+          "fun finishListening()" in helper_text
+          and "beginCommandFinish()" in view_model_text)
+    check("the recognizer does not mute the device to hide its own chime",
+          "adjustStreamVolume" not in helper_text)
+    check("a recorder read failure cannot leave the UI listening forever",
+          "AudioRecord read failed" in recorder_text
+          and "onSilenceDetected?.invoke()" in recorder_text)
+
     # --------------------------------------------- APK signing-key compatibility
     # CI regenerates its debug keystore on every run, so each published APK is
     # signed with a DIFFERENT key and Android will never install one over another.

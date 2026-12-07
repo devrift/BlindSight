@@ -74,6 +74,41 @@ CASES = [
      "headers: { Origin: publicAiOrigin }",
      "headers: {}",
      'local proxy forwards a localhost Origin'),
+    ('app/src/main/java/com/example/data/repository/CompanionRepository.kt',
+     ('        // The normal phone path: no provider credential is stored on device.\n'
+      '        transcribeWithGateway(wavBytes, lang)'),
+     ('        // The normal phone path: no provider credential is stored on device.\n'
+      '        SpeechTranscriptionResult()'),
+     'keyless phone skips gateway transcription'),
+    ('app/src/main/java/com/example/ui/BlindSightViewModel.kt',
+     '            helper.pauseListening { beginDirectRecording(generation) }',
+     '            beginDirectRecording(generation)',
+     'AudioRecord opens before recognizer release'),
+    ('app/src/main/java/com/example/service/SpeechRecognizerHelper.kt',
+     '        if (isListening || restartRunnable != null) return',
+     '        if (false) return',
+     'duplicate recognizer restart loops'),
+    ('app/src/main/java/com/example/service/SpeechRecognizerHelper.kt',
+     '    private fun scheduleRecoveryRestart() {',
+     ('    private fun scheduleRecoveryRestart() {\n'
+      '        try { audioManager?.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0) } catch (_: Exception) {}'),
+     'recognizer mutes system streams'),
+    ('app/src/main/java/com/example/service/SpeechRecognizerHelper.kt',
+     '                isListening = true\n                clientErrorCount = 0\n',
+     ('                isListening = true\n                clientErrorCount = 0\n'
+      '                transientErrorCount = 0\n'),
+     'ready-then-failing recognizer never backs off'),
+    ('app/src/main/java/com/example/ui/BlindSightViewModel.kt',
+     ('        speechRecognizerHelper?.startListening(_uiState.value.language.code, forceRestart = false)\n'
+      '        armSystemCommandTimeout()'),
+     '        speechRecognizerHelper?.startListening(_uiState.value.language.code, forceRestart = false)',
+     'system-recognizer command listens forever'),
+    ('app/src/main/java/com/example/service/SpeechRecognizerHelper.kt',
+     ('            val needsReleaseWait = isListening || recognitionSessionActive ||\n'
+      '                stopInProgress || awaitingFinalResult'),
+     ('            val needsReleaseWait = isListening || recognitionSessionActive ||\n'
+      '                stopInProgress'),
+     'pause after end-of-speech opens recorder during final results'),
 ]
 
 
