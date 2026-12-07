@@ -302,12 +302,27 @@ def main() -> int:
 
     # The web app has no gateway client. If that changes the note should too, but
     # until then the diagram must not imply the PWA is wired to the Pi.
+    # Bidirectional on purpose. The first version of this check only fired while the
+    # web app was disconnected, so wiring the gateway up made it pass no matter what
+    # the diagram then said - and the diagram went on claiming nothing in src/
+    # contacts the Pi, which the same commit had just made false.
     web = "\n".join(p.read_text(encoding="utf-8")
                     for p in sorted((REPO_ROOT / "src").rglob("*.ts*")))
-    gateway_wired = "/api/llm" in web or "getGatewayUrl" in web
-    check("the diagram only calls the web app disconnected while it is",
-          gateway_wired or "not part of this circuit" in diagram,
-          "src/ still has no gateway client")
+    wired = "/api/chat" in web and "getGatewayUrl" in web
+    check("the diagram describes the web app's gateway link as it actually is",
+          (wired and "wired to this gateway" in diagram
+           and "not part of this circuit" not in diagram)
+          or (not wired and "not part of this circuit" in diagram),
+          "src/ and the diagram disagree about whether the web app reaches the Pi")
+    if wired:
+        for route in ("/api/health", "/api/latest-frame", "/api/chat"):
+            check(f"the diagram names the {route} call the web app really makes",
+                  route in diagram and route in web,
+                  "a route one side does not mention")
+        check("the diagram says the AI path has no guessed LAN address",
+              "no hardcoded LAN fallback" in diagram)
+        check("the diagram states the browser rule that still blocks the hosted app",
+              "may not call an HTTP origin" in diagram)
 
     # ------------------------------------------------------------------ well-formedness
     unclosed, duplicates, broken = html_problems(diagram)

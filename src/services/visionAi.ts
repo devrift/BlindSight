@@ -10,6 +10,27 @@ export interface VisionResult {
   imageAttached?: boolean;
 }
 
+/**
+ * Why the Raspberry Pi gateway did not produce an answer.
+ *
+ * These are kept apart because they need saying differently. 'unreachable' is a
+ * network fault the user might fix by checking the Pi; 'blocked' is a browser rule
+ * that retrying can never overcome; 'answered-without-looking' is the gateway
+ * answering a question about the path ahead without a frame to look at, which must
+ * never be spoken as though it had seen anything.
+ */
+export type GatewayOutcome =
+  | 'not-tried'
+  | 'ok'
+  | 'unset'
+  | 'blocked'
+  | 'unreachable'
+  | 'gateway-has-no-key'
+  | 'gateway-declined'
+  | 'gateway-engine-missing'
+  | 'answered-without-looking'
+  | 'empty';
+
 export class VisionAiService {
   private static lastCapturedFrame: string | null = null;
 
@@ -64,10 +85,151 @@ export class VisionAiService {
    * almost never the user mumbling, and reporting it as such sends them back to
    * repeat a question that could not have been answered.
    */
-  static keyAvailability(): 'gemini' | 'groq' | 'none' {
+  static keyAvailability(): 'gemini' | 'groq' | 'gateway' | 'none' {
     if (this.getGeminiApiKey()) return 'gemini';
     if (this.getGroqApiKey()) return 'groq';
+    // No credential in the browser, but a Pi the user has pointed this app at can
+    // still answer using the key it holds. 'gateway' therefore means "there is a
+    // path that could work", and a failure after that should be explained from
+    // lastGateway() rather than as a missing key.
+    if (this.gatewayStatus() === 'configured') return 'gateway';
     return 'none';
+  }
+
+  // ------------------------------------------------- Raspberry Pi gateway path
+  /**
+   * The gateway the Pi runs. This is the only path that can work in the deployed
+   * web app, because it is the only one that does not need a key in the browser:
+   * the credential stays on the Pi and the phone sends the question instead.
+   *
+   * Same storage key as EdgeCameraModal, so an address saved in the camera modal
+   * also enables answers. There is deliberately NO default address here even
+   * though App.tsx's health probe falls back to 192.168.1.100: a GET to a guessed
+   * host is harmless, but POSTing someone's spoken question and camera frame to an
+   * address nobody configured would send it to whatever device happens to answer
+   * on their network. Asking is different from probing, so asking needs an
+   * address the user actually typed.
+   */
+  private static readonly EDGE_URL_KEY = 'blindsight_edge_url';
+  private static readonly GATEWAY_TIMEOUT_MS = 20000;
+
+  /** Why the last gateway attempt did not produce an answer, for honest wording. */
+  private static lastGatewayOutcome: GatewayOutcome = 'not-tried';
+  static lastGateway(): GatewayOutcome {
+    return this.lastGatewayOutcome;
+  }
+
+  static getGatewayUrl(): string {
+    const envUrl = (import.meta as any).env?.VITE_EDGE_URL;
+    if (envUrl && String(envUrl).trim()) return String(envUrl).trim().replace(/\/+$/, '');
+    if (typeof window !== 'undefined') {
+      const stored = localStorage.getItem(this.EDGE_URL_KEY);
+      if (stored && stored.trim()) return stored.trim().replace(/\/+$/, '');
+    }
+    return '';
+  }
+
+  /**
+   * 'unset' - no address saved. 'blocked' - the page is HTTPS and the gateway is
+   * HTTP, which the browser forbids, so the request can never be sent. That is the
+   * state of the Vercel-hosted app against a home Pi, and it is not something the
+   * user can fix by retrying, so saying "please try again" would be a lie.
+   */
+  static gatewayStatus(): 'unset' | 'blocked' | 'configured' {
+    const url = this.getGatewayUrl();
+    if (!url) return 'unset';
+    if (typeof window !== 'undefined'
+        && window.location.protocol === 'https:'
+        && url.startsWith('http://')) {
+      return 'blocked';
+    }
+    return 'configured';
+  }
+
+  /**
+   * Ask the Pi to answer, using the key the Pi holds.
+   *
+   * Returns null whenever there is nothing trustworthy to say. The important case
+   * is not a network error: the gateway answers 200 with a reply even when it had
+   * no frame to look at, and for a blind pedestrian a confident description of a
+   * scene nobody examined is worse than silence. So a reply is only returned when
+   * the gateway says it was actually looking - either it attached an image, or the
+   * question was not about the scene in the first place.
+   */
+  static async queryGateway(
+    prompt: string,
+    langCode: LanguageCode,
+    imageDataUrl?: string | null,
+  ): Promise<string | null> {
+    if (this.gatewayStatus() !== 'configured') {
+      this.lastGatewayOutcome = this.gatewayStatus() === 'blocked' ? 'blocked' : 'unset';
+      return null;
+    }
+    const base = this.getGatewayUrl();
+    const askedAboutScene = Boolean(imageDataUrl);
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), this.GATEWAY_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // lang is what the gateway replies in; image may be a data URL, which
+        // /api/chat strips the prefix from itself.
+        body: JSON.stringify({ prompt, lang: langCode, image: imageDataUrl || '' }),
+        cache: 'no-store',
+        signal: ctrl.signal,
+      });
+      window.clearTimeout(timer);
+      const data = await res.json().catch(() => null);
+
+      if (res.status === 503 && data?.error === 'no_groq_key') {
+        this.lastGatewayOutcome = 'gateway-has-no-key';
+        return null;
+      }
+      if (!res.ok) {
+        this.lastGatewayOutcome = 'gateway-declined';
+        return null;
+      }
+      // ok:false means the gateway's own assistant engine is not loaded. It says
+      // so honestly, but that is a configuration fault on the Pi, not an answer.
+      if (data && data.ok === false) {
+        this.lastGatewayOutcome = 'gateway-engine-missing';
+        return null;
+      }
+      // The safety-critical refusal. We sent a frame, or the question was about
+      // what is ahead, and the gateway reports it answered without attaching one.
+      if (askedAboutScene && data && data.image_attached === false) {
+        this.lastGatewayOutcome = 'answered-without-looking';
+        return null;
+      }
+      const reply = String(data?.reply || '').trim();
+      if (!reply) {
+        this.lastGatewayOutcome = 'empty';
+        return null;
+      }
+      this.lastGatewayOutcome = 'ok';
+      return reply;
+    } catch {
+      window.clearTimeout(timer);
+      this.lastGatewayOutcome = 'unreachable';
+      return null;
+    }
+  }
+
+  /**
+   * Answer a typed or spoken question that is not about a captured frame.
+   *
+   * Same order as describeScene, minus the image. This exists because two call
+   * sites in App.tsx called queryGroqDirect directly, which returns null on its
+   * first line whenever the browser has no key - so a question that the Pi could
+   * perfectly well answer never reached it.
+   */
+  static async queryText(prompt: string, langCode: LanguageCode): Promise<string | null> {
+    const geminiReply = await this.queryGeminiDirect(prompt, null, langCode);
+    if (geminiReply) return geminiReply;
+    const groqReply = await this.queryGroqDirect(prompt, langCode);
+    if (groqReply) return groqReply;
+    return await this.queryGateway(prompt, langCode);
   }
 
   /**
@@ -79,7 +241,12 @@ export class VisionAiService {
       : 'Describe what is directly in front of the user in 1-2 clear, spatial sentences focusing on immediate obstacles, ground level, and clear walking paths.');
     const geminiReply = await this.queryGeminiDirect(prompt, imageDataUrl, langCode);
     if (geminiReply) return geminiReply;
-    return await this.queryGroqDirect(prompt, langCode, imageDataUrl);
+    const groqReply = await this.queryGroqDirect(prompt, langCode, imageDataUrl);
+    if (groqReply) return groqReply;
+    // No key in the browser, which is the normal state of this app. The gateway is
+    // the path that can still work, and the only one that never puts a credential
+    // in a public bundle.
+    return await this.queryGateway(prompt, langCode, imageDataUrl);
   }
 
   /**

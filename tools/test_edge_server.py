@@ -1169,6 +1169,113 @@ def main() -> int:
     check("the failure reply is spoken in the user's language, not forced English",
           re.search(r"fallbackMsg,\s*\n\s*detectedLang,", app_text) is not None)
 
+    # ------------------------------------------- web app <-> Raspberry Pi gateway
+    # The web app polled the Pi for /api/health and camera frames but never asked it
+    # a question, so "Double-tap: Describe" could not work in any deployed build:
+    # both direct paths return null on their first line without a key, and the
+    # deployed bundle has none. /api/chat is the route built for this - it accepts
+    # an image and the gateway holds the credential.
+    edge_modal = REPO_ROOT / "src" / "components" / "EdgeCameraModal.tsx"
+    assert edge_modal.is_file(), "EdgeCameraModal.tsx is missing"
+    modal_text = edge_modal.read_text()
+
+    check("the web app asks the gateway to answer, using the image-capable route",
+          "/api/chat" in vision_text)
+    check("scene description does not use the text-only proxy route",
+          # /api/llm takes no image field, so pointing describeScene at it would
+          # send a question about the path ahead with nothing to look at.
+          "queryGateway" in vision_text
+          and not re.search(r"queryGateway[\s\S]{0,600}?/api/llm", vision_text))
+    check("App.tsx reaches the gateway through the service, not by hand",
+          "queryText" in app_text or "describeScene" in app_text)
+    # Qualified on purpose: App.tsx mentions queryGroqDirect in a comment explaining
+    # why the gateway path exists, and an unqualified ban would fail on the sentence
+    # that documents the fix.
+    check("no App.tsx call site bypasses the gateway for a plain question",
+          "VisionAiService.queryGroqDirect" not in app_text,
+          "a direct Groq call returns null on its first line without a key")
+
+    # The address has to be the one the user saved in the camera modal, so the two
+    # files must agree on the storage key. They are unrelated modules with nothing
+    # else tying them together.
+    modal_key = re.search(r"URL_KEY\s*=\s*'([^']+)'", modal_text)
+    assert modal_key, "EdgeCameraModal no longer declares URL_KEY"
+    service_key = re.search(r"EDGE_URL_KEY\s*=\s*'([^']+)'", vision_text)
+    check("the AI client reads the gateway address the camera modal saves",
+          service_key is not None and service_key.group(1) == modal_key.group(1),
+          f"modal uses '{modal_key.group(1)}', "
+          f"visionAi uses '{service_key.group(1) if service_key else None}'")
+
+    modal_default = re.search(r"DEFAULT_URL\s*=\s*'([^']+)'", modal_text)
+    if modal_default:
+        guessed = modal_default.group(1)
+        check("the AI path has no hardcoded LAN address to fall back on",
+              guessed not in vision_text,
+              f"{guessed} is a guess; posting a question and a camera frame to an "
+              "address nobody configured sends them to whatever answers on the LAN")
+
+    # An HTTPS page may not call an HTTP origin. That is the state of the hosted
+    # app against a home Pi, and retrying can never fix it, so the wording has to
+    # say so rather than ask for another attempt.
+    # Both halves of the comparison are pinned, and in this order, because a
+    # substring test cannot see an inverted one: swapping 'https:' for 'http:' here
+    # leaves every word present while making the block fire on exactly the wrong
+    # case. This mutation was tried and the loose version passed it.
+    check("an HTTPS page against an HTTP gateway is detected as blocked",
+          re.search(r"location\.protocol\s*===\s*'https:'[\s\S]{0,160}?"
+                    r"startsWith\('http://'\)", vision_text) is not None,
+          "the mixed-content predicate is missing or inverted")
+    check("that blocked state is reported distinctly rather than as a failure",
+          "'blocked'" in vision_text)
+    check("the blocked case tells the user retrying cannot help",
+          "browser blocks the request" in app_text)
+
+    # The safety-critical one. /api/chat answers 200 with a reply even when it had
+    # no frame to look at, and reports that in image_attached. Speaking such a
+    # reply would describe a scene nobody examined.
+    check("a reply the gateway produced without looking is refused, not spoken",
+          "image_attached" in vision_text and "answered-without-looking" in vision_text)
+    check("the refusal says it will not describe the path ahead",
+          "will not describe the path ahead" in app_text)
+    check("the gateway's own ok:false is treated as a fault, not an answer",
+          "gateway-engine-missing" in vision_text)
+    check("a 503 no_groq_key from the gateway is explained as the gateway's key",
+          "no_groq_key" in vision_text and "GROQ_API_KEY" in app_text)
+
+    # Every outcome the service can report must either be explained in App.tsx or be
+    # listed here as deliberately sharing wording. Iterating the declared union is
+    # what makes this survive a future rename: adding an outcome without a message
+    # fails, and renaming one breaks the subset test below rather than silently
+    # dropping coverage.
+    union = re.search(r"export type GatewayOutcome\s*=\s*([^;]+);", vision_text,
+                      re.DOTALL)
+    assert union, "GatewayOutcome union not found in visionAi.ts"
+    outcomes = set(re.findall(r"'([a-z][a-z-]*)'", union.group(1)))
+    explained = {"blocked", "answered-without-looking", "gateway-has-no-key",
+                 "gateway-engine-missing", "unreachable", "gateway-declined"}
+    # These four share wording on purpose: 'not-tried' and 'ok' are not failures,
+    # 'unset' is covered by the missing-key branch, and 'empty' by the generic one.
+    shared = {"not-tried", "ok", "unset", "empty"}
+    check("every declared GatewayOutcome is explained or deliberately shared",
+          not outcomes - explained - shared,
+          f"unhandled: {sorted(outcomes - explained - shared)}")
+    check("the outcomes App.tsx explains are ones the service actually declares",
+          explained <= outcomes, f"renamed or removed: {sorted(explained - outcomes)}")
+    for outcome in sorted(explained):
+        check(f"App.tsx has wording for the '{outcome}' gateway outcome",
+              outcome in app_text)
+    check("the gateway failures are worded in Hindi as well as English",
+          app_text.count("गेटवे") >= 4,
+          "a Hindi-speaking user gets an English network fault")
+
+    # The greeting is read aloud by screen readers on load, so claiming readiness
+    # for a feature that cannot run is the same defect as a fabricated scene
+    # description, only quieter.
+    check("the load greeting does not claim readiness when no answer path exists",
+          re.search(r"keyAvailability\(\)\s*===\s*'none'", app_text) is not None)
+    check("the greeting says what to do instead",
+          "will not work yet" in app_text)
+
     # Dead-code regression guards. 16 of audioService's 27 static methods were
     # unreachable from any caller; the first removal pass also deleted the class
     # closing brace and the module-level initVoices() call along with the last
