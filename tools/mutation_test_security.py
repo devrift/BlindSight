@@ -70,6 +70,10 @@ CASES = [
      "document.getElementById(item.href.slice(1))",
      "true",
      'broken search anchors'),
+    ('vite.config.ts',
+     "headers: { Origin: publicAiOrigin }",
+     "headers: {}",
+     'local proxy forwards a localhost Origin'),
 ]
 
 

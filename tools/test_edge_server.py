@@ -1851,6 +1851,10 @@ def main() -> int:
         check("api/ai.py exists", False, str(ai_path))
 
     vite_source = (REPO_ROOT / "vite.config.ts").read_text()
+    check("the Vite AI proxy presents the upstream origin, not localhost",
+          vite_source.count("headers: { Origin: publicAiOrigin }") == 2
+          and "const publicAiOrigin" in vite_source)
+
     check("Vite does not expose GEMINI_ variables to the browser bundle",
           "GEMINI_" not in (re.search(r"envPrefix\s*:\s*\[[^]]*\]",
                                      vite_source).group(0)
