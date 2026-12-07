@@ -30,6 +30,33 @@ const LOCKED_LANGUAGES: LanguageCode[] = ['en', 'hi', 'pa', 'bn'];
  * - Animated spring-physics theme switch (Dark Oceanic Obsidian / Light Porcelain Ice).
  * - 1.15x brisk conversational speech cadence.
  */
+/**
+ * What to say when the vision service returns nothing.
+ *
+ * A null reply has two very different causes and only one of them is the
+ * user's fault. With no key configured, queryGeminiDirect and queryGroqDirect
+ * both return null before sending anything, so saying "I'm not clear, can you
+ * speak again?" makes someone repeat a question that could never have been
+ * answered and never tells them the feature is unavailable. That is the same
+ * mistake as blaming the network for a signature mismatch: the message sends
+ * the user looking for a fault that is not there.
+ *
+ * Note the no-key case is the normal state of this web app, not an edge case:
+ * nothing in src calls the key setters, there is no key field in the UI, and the
+ * deployed build has no VITE_GROQ_API_KEY - Vercel would inline it into the
+ * public bundle, which is exactly where a key must not live.
+ */
+function unavailableReply(lang: LanguageCode, availability: 'gemini' | 'groq' | 'none'): string {
+  if (availability === 'none') {
+    return lang === 'hi'
+      ? 'इस वेब ऐप में कोई AI कुंजी सेट नहीं है, इसलिए मैं दृश्य नहीं बता सकता और सवालों के जवाब नहीं दे सकता। कुछ भी कहीं भेजा नहीं गया।'
+      : 'This web app has no AI key set, so I cannot describe scenes or answer questions. Nothing was sent anywhere.';
+  }
+  return lang === 'hi'
+    ? 'माफ़ कीजिए, सेवा से कोई उत्तर नहीं मिला। क्या आप दोबारा कोशिश कर सकते हैं?'
+    : 'Sorry, the service returned nothing. Please try again.';
+}
+
 export const App: React.FC = () => {
   const [orbState, setOrbState] = useState<AllyOrbState>('idle');
   const [isStandbyPaused, setIsStandbyPaused] = useState<boolean>(false);
@@ -268,7 +295,7 @@ export const App: React.FC = () => {
       // An empty reply means the model returned nothing usable. Never invent a
       // clear-path claim: a mobility aid must fail loudly, not optimistically.
       if (!cleanedReply) {
-        const emptyMsg = "I could not analyse the scene. Nothing was returned. Please try again.";
+        const emptyMsg = unavailableReply(currentLang, VisionAiService.keyAvailability());
         setAiResponse(emptyMsg);
         setOrbState('speak');
         AudioService.playEarcon('error');
@@ -429,9 +456,9 @@ export const App: React.FC = () => {
         reply = await VisionAiService.queryGroqDirect(clean, detectedLang);
       }
 
-      const rawReply = reply || (detectedLang === 'hi'
-        ? 'माफ़ कीजिए, समझ नहीं आया। क्या आप दोबारा बोल सकते हैं?'
-        : 'Sorry, I\'m not clear. Can you speak again?');
+      // Say "I did not catch that" only when a request could actually have been
+      // answered. With no key nothing was ever sent, so name that instead.
+      const rawReply = reply || unavailableReply(detectedLang, VisionAiService.keyAvailability());
 
       const finalReply = executeAppActions(rawReply);
       setAiResponse(finalReply);
@@ -448,12 +475,17 @@ export const App: React.FC = () => {
         }
       );
     } catch {
-      const fallbackMsg = "Sorry, I'm not clear. Can you speak again?";
+      // A thrown exception means the request failed to send or receive. That is
+      // not unclear speech, and blaming the user here just makes them repeat
+      // themselves into an error that will fail the same way again.
+      const fallbackMsg = detectedLang === 'hi'
+        ? 'माफ़ कीजिए, वह अनुरोध भेजा नहीं जा सका। कृपया दोबारा कोशिश कीजिए।'
+        : 'Sorry, that request could not be sent. Please try again.';
       setAiResponse(fallbackMsg);
       setOrbState('speak');
       AudioService.speak(
         fallbackMsg,
-        'en',
+        detectedLang,
         undefined,
         () => setOrbState('speak'),
         () => setOrbState('idle')

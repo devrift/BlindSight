@@ -74,7 +74,19 @@ jobs:
               # Gradle's own "What went wrong" block is included because a
               # configuration failure never reaches the Kotlin compiler.
               sed -e 's/\x1b\[[0-9;]*m//g' /tmp/gradle-build.log > /tmp/gradle-clean.log
-              grep -E "^e: |FAILURE:|What went wrong|Execution failed|Caused by:|error:|FAILED" /tmp/gradle-clean.log | head -30 | sed 's/^/::error::/'
+              # Grepping for headings is not enough, and this step proved it: a
+              # failure surfaced as exactly three annotations - "FAILURE: Build
+              # failed with an exception.", "* What went wrong:" and "BUILD FAILED
+              # in 21s" - because "What went wrong" is only a heading. The cause is
+              # the sentence after it, and that sentence matches no keyword, so a
+              # configuration or dependency failure stayed invisible. Print the
+              # block, not the heading. Kotlin diagnostics are separate because
+              # they appear earlier in the log and do not repeat at the end.
+              # Kept short on purpose: GitHub caps the annotations a step can
+              # carry, and a wall of text loses the one line that matters.
+              { grep -A 10 -E "^\* What went wrong:" /tmp/gradle-clean.log | head -11
+                grep -E "^e: |error:|Caused by:|Could not resolve|Execution failed" /tmp/gradle-clean.log | head -6
+              } | sed 's/^/::error::/'
               exit 1
             }
 
@@ -111,6 +123,33 @@ jobs:
           fi
           cp app/build/outputs/apk/debug/app-debug.apk public/BlindSight-testing.apk
           NOTES="$(git log -1 --pretty=%s | cut -c1-180)"
+          # Publish the certificate fingerprint of the APK we are about to serve.
+          # The debug keystore above is regenerated on every run, so it is a
+          # DIFFERENT key each time and no build can ever update over another.
+          # The app compares this fingerprint with its own before downloading, so
+          # it can say so in one sentence instead of fetching 23 MB and then
+          # refusing. Tolerant on purpose: if keytool cannot read the scheme,
+          # SIGNING stays empty, the field is omitted, and the app falls back to
+          # the post-download check it already had. Never a guessed value.
+          # sed, not awk -F': *'. That field separator splits on EVERY colon,
+          # including the ones inside the fingerprint, so '$2' was "00" - two hex
+          # digits out of sixty-four. The validator then rejected it, the field
+          # was omitted, and the app went on downloading 23 MB before refusing,
+          # which is exactly what this step exists to prevent. The omission looked
+          # like the intended tolerance for an unreadable certificate, so nothing
+          # downstream complained: tolerance that silently absorbs a parsing bug
+          # is not tolerance. tools/test_edge_server.py now runs this pipeline
+          # against synthetic keytool output and requires a real fingerprint out.
+          SIGNING="$(keytool -printcert -jarfile public/BlindSight-testing.apk 2>/dev/null \
+            | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -1 || true)"
+          if [ -n "$SIGNING" ]; then
+            echo "APK signing certificate SHA256: $SIGNING"
+          else
+            echo "::warning::Could not read the APK signing certificate; version.json will omit apkSigningSha256 and the app falls back to its post-download check."
+            # Show what keytool actually printed, so the next parsing bug is
+            # diagnosable from the annotations instead of invisible.
+            echo "::warning::keytool output was: $(keytool -printcert -jarfile public/BlindSight-testing.apk 2>&1 | grep -i -m3 'sha256\|not a signed\|exception' || echo '<empty>')"
+          fi
           python tools/write_version_json.py \
             --apk public/BlindSight-testing.apk \
             --version-code "${{ steps.ver.outputs.code }}" \
@@ -118,6 +157,7 @@ jobs:
             --notes "$NOTES" \
             --commit "$GITHUB_SHA" \
             --source-hash "$HASH" \
+            --signing-sha256 "$SIGNING" \
             --out public/version.json
           git add public/BlindSight-testing.apk public/version.json
           if git diff --cached --quiet; then
