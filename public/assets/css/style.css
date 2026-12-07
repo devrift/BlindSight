@@ -1501,6 +1501,178 @@ tr:hover td {
 }
 
 /* ==========================================================================
+   Front Page Components
+   ========================================================================== */
+.skip {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 2000;
+  background: var(--amber);
+  color: #05070c;
+  padding: 12px 18px;
+  font-weight: 750;
+  border-radius: 0 0 var(--radius-md) 0;
+}
+
+.skip:focus {
+  left: 0;
+}
+
+.said-list {
+  display: grid;
+  gap: 10px;
+  margin: 22px 0;
+}
+
+.said-row {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 18px;
+  align-items: baseline;
+  padding: 15px 18px;
+  background: var(--surface-glass-card);
+  border: 1px solid var(--border-glass);
+  border-left: 4px solid var(--amber);
+  border-radius: var(--radius-md);
+  box-shadow: var(--glass-card-shadow);
+}
+
+.said-row .dist {
+  font-family: var(--font-mono);
+  font-weight: 800;
+}
+
+.said-row .words {
+  color: var(--text);
+}
+
+.r-stop { border-left-color: var(--rose); }
+.r-stop .dist { color: var(--rose); }
+.r-steer { border-left-color: var(--amber); }
+.r-steer .dist { color: var(--amber); }
+.r-care { border-left-color: var(--sky); }
+.r-care .dist { color: var(--sky); }
+.r-clear { border-left-color: var(--emerald); }
+.r-clear .dist { color: var(--emerald); }
+
+.limits-list {
+  list-style: none;
+  display: grid;
+  gap: 12px;
+  margin: 22px 0 8px;
+}
+
+.limits-list li {
+  background: var(--surface-glass-card);
+  border: 1px solid var(--border-glass);
+  border-radius: var(--radius-md);
+  padding: 17px 19px;
+  color: var(--text-muted);
+  line-height: 1.68;
+  box-shadow: var(--glass-card-shadow);
+}
+
+.limits-list li strong {
+  color: var(--text-bright);
+}
+
+.limits-list li.lead-limit {
+  border-left: 4px solid var(--rose);
+}
+
+.specs-table {
+  margin: 0;
+}
+
+.specs-table caption {
+  caption-side: top;
+  text-align: left;
+  padding: 14px 18px;
+  color: var(--text-faint);
+  font-size: 0.86rem;
+}
+
+.specs-table th {
+  width: 28%;
+  text-transform: none;
+  letter-spacing: normal;
+  font-family: var(--font);
+  font-size: 0.9rem;
+  background: transparent;
+  color: var(--text-bright);
+}
+
+.specs-table td {
+  color: var(--text-muted);
+  line-height: 1.65;
+}
+
+/* ==========================================================================
+   Accessibility, Motion & Print
+   ========================================================================== */
+:focus-visible {
+  outline: 3px solid var(--amber);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  body {
+    background: #fff;
+    color: #000;
+    font-size: 11.5pt;
+  }
+  .nav-wrap, .scroll-progress, .ambient-glow-wrap, .back-to-top,
+  .modal-backdrop, .hero-actions, .search-trigger {
+    display: none !important;
+  }
+  .docs-layout {
+    display: block;
+  }
+  .toc-sidebar {
+    display: none;
+  }
+  .glass-panel, .glass-card, .stat-card, .said-row, .limits-list li,
+  .callout, .table-wrap {
+    background: #fff;
+    border-color: #bbb;
+    box-shadow: none;
+    backdrop-filter: none;
+  }
+  .hero {
+    padding: 10pt 0;
+  }
+  .hero-grid {
+    display: block;
+  }
+  .doc-section {
+    padding-top: 20pt;
+    margin-top: 20pt;
+  }
+  .doc-section p, .doc-section li, .specs-table td,
+  .specs-table th, .lead {
+    color: #222;
+  }
+  .grad-text {
+    background: none;
+    -webkit-text-fill-color: #000;
+    color: #000;
+  }
+}
+
+/* ==========================================================================
    Responsive Breakpoints
    ========================================================================== */
 @media (max-width: 980px) {
@@ -1548,5 +1720,9 @@ tr:hover td {
   }
   .footer-grid {
     grid-template-columns: 1fr;
+  }
+  .said-row {
+    grid-template-columns: 1fr;
+    gap: 5px;
   }
 }

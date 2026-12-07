@@ -8,7 +8,7 @@ import {
   Smartphone,
   Video
 } from 'lucide-react';
-import { VisionAiService, GatewayOutcome } from './services/visionAi';
+import { VisionAiService, GatewayOutcome, ServerOutcome } from './services/visionAi';
 import { AudioService } from './services/audioService';
 import { ReflexService } from './services/reflexService';
 import { LanguageCode } from './types';
@@ -33,32 +33,25 @@ const LOCKED_LANGUAGES: LanguageCode[] = ['en', 'hi', 'pa', 'bn'];
 /**
  * What to say when the vision service returns nothing.
  *
- * A null reply has two very different causes and only one of them is the
- * user's fault. With no key configured, queryGeminiDirect and queryGroqDirect
- * both return null before sending anything, so saying "I'm not clear, can you
- * speak again?" makes someone repeat a question that could never have been
- * answered and never tells them the feature is unavailable. That is the same
- * mistake as blaming the network for a signature mismatch: the message sends
- * the user looking for a fault that is not there.
+ * A null reply has several different causes, and only one of them is the user's
+ * speech. The secure path is the same-origin /api/ai function, which holds the
+ * provider key in Vercel's server environment; the Raspberry Pi gateway is the
+ * fallback and holds its own key. Neither path puts a credential in the public
+ * bundle. Saying "I'm not clear, can you speak again?" for any of these failures
+ * makes someone repeat a question that could never have been answered.
  *
- * Note the no-key case is the normal state of this web app, not an edge case:
- * nothing in src calls the key setters, there is no key field in the UI, and the
- * deployed build has no VITE_GROQ_API_KEY - Vercel would inline it into the
- * public bundle, which is exactly where a key must not live.
- *
- * The Raspberry Pi gateway is the path that can work without a browser key, so a
- * null reply now has more causes than "no key": the gateway may be unset, may be
- * unreachable, may have no key of its own, may be blocked because this page is
- * HTTPS and the gateway is HTTP, or may have answered without a frame to look at.
- * Each is worded separately below, because they need doing different things about.
+ * The server and gateway may each be unset, unreachable, rate-limited, missing a
+ * key, blocked by mixed-content rules, or have answered without a frame to look
+ * at. Each case is worded separately below because each needs a different fix.
  */
 function unavailableReply(
   lang: LanguageCode,
-  availability: 'gemini' | 'groq' | 'gateway' | 'none',
+  availability: 'server' | 'gateway' | 'none',
   gateway: {
     status: 'unset' | 'blocked' | 'configured';
     outcome: GatewayOutcome;
   } = { status: VisionAiService.gatewayStatus(), outcome: VisionAiService.lastGateway() },
+  server: { outcome: ServerOutcome } = { outcome: VisionAiService.lastServer() },
 ): string {
   const hi = lang === 'hi';
 
@@ -70,13 +63,30 @@ function unavailableReply(
       : 'This page is served over HTTPS and your BlindSight gateway is HTTP, so the browser blocks the request. Nothing was sent. Serve the gateway over HTTPS, or open this app from the gateway\'s own address.';
   }
 
-  // The gateway answered a question about the path ahead without a frame to look
-  // at. Speaking that reply would describe a scene nobody examined, which is the
-  // one thing this app must not do.
-  if (gateway.outcome === 'answered-without-looking') {
+  // The server answered a question about the path ahead without a frame to look
+  // at. Speaking that reply would describe a scene nobody examined.
+  if (server.outcome === 'answered-without-looking' || gateway.outcome === 'answered-without-looking') {
     return hi
-      ? 'गेटवे के पास देखने के लिए कोई कैमरा फ़्रेम नहीं था, इसलिए मैं रास्ते का वर्णन नहीं करूँगा। मैंने कुछ भी गढ़ा नहीं है।'
-      : 'The gateway had no camera frame to look at, so I will not describe the path ahead. I have not invented anything.';
+      ? 'सेवा के पास देखने के लिए कोई कैमरा फ़्रेम नहीं था, इसलिए मैं रास्ते का वर्णन नहीं करूँगा। मैंने कुछ भी गढ़ा नहीं है।'
+      : 'The AI service had no camera frame to look at, so I will not describe the path ahead. I have not invented anything.';
+  }
+
+  if (server.outcome === 'no-vision-provider') {
+    return hi
+      ? 'सर्वर पर दृश्य समझने वाला AI प्रदाता सेट नहीं है, इसलिए मैं इस चित्र का वर्णन नहीं कर सकता।'
+      : 'The server has no vision-capable AI provider configured, so I cannot describe this image.';
+  }
+
+  if (server.outcome === 'rate-limited') {
+    return hi
+      ? 'AI सेवा ने बहुत अधिक अनुरोधों के कारण कुछ देर के लिए उत्तर देना रोक दिया है। थोड़ी देर में फिर कोशिश करें।'
+      : 'The AI service has paused answers for a moment because too many requests were sent. Please wait and try again.';
+  }
+
+  if (server.outcome === 'auth-failed') {
+    return hi
+      ? 'AI सेवा ने सर्वर पर सहेजी गई कुंजी स्वीकार नहीं की। कुंजी कभी ब्राउज़र को नहीं भेजी जाती; सर्वर की सेटिंग जाँचें।'
+      : 'The AI service did not accept the key saved on the server. The key is never sent to the browser; check the server configuration.';
   }
 
   if (gateway.outcome === 'gateway-has-no-key') {
@@ -95,6 +105,12 @@ function unavailableReply(
     return hi
       ? 'आपका BlindSight गेटवे जवाब नहीं दे रहा। जाँचें कि Raspberry Pi चालू है और इसी नेटवर्क पर है।'
       : 'Your BlindSight gateway is not answering. Check that the Raspberry Pi is switched on and on this same network.';
+  }
+
+  if (server.outcome === 'unreachable') {
+    return hi
+      ? 'इस साइट की सुरक्षित AI सेवा तक नहीं पहुँचा जा सका। कुछ भी provider को नहीं भेजा गया।'
+      : 'The secure AI service on this site could not be reached. Nothing was sent to a provider.';
   }
 
   // The gateway is there and protecting itself. The fix is a token, not a reboot,
@@ -117,11 +133,17 @@ function unavailableReply(
       : 'The gateway refused the request - possibly the question or image is larger than its limits allow.';
   }
 
+  if (server.outcome === 'declined') {
+    return hi
+      ? 'AI सेवा इस अनुरोध का उत्तर नहीं दे सकी। प्रश्न या चित्र बड़ा हो सकता है।'
+      : 'The AI service could not answer this request - possibly the question or image was too large.';
+  }
+
   if (availability === 'none') {
     return gateway.status === 'unset'
       ? (hi
-        ? 'इस वेब ऐप में कोई AI कुंजी सेट नहीं है और कोई Raspberry Pi गेटवे सहेजा नहीं गया, इसलिए मैं दृश्य नहीं बता सकता और सवालों के जवाब नहीं दे सकता। कुछ भी कहीं भेजा नहीं गया। कैमरा मोडल में गेटवे का पता सहेजें, या ऐप को गेटवे के पते से खोलें।'
-        : 'This web app has no AI key set and no Raspberry Pi gateway saved, so I cannot describe scenes or answer questions. Nothing was sent anywhere. Save your gateway address in the camera modal, or open this app from the gateway itself.')
+        ? 'इस वेब ऐप के सर्वर में कोई AI कुंजी सेट नहीं है और कोई Raspberry Pi गेटवे सहेजा नहीं गया, इसलिए मैं दृश्य नहीं बता सकता और सवालों के जवाब नहीं दे सकता। कुछ भी कहीं भेजा नहीं गया। कैमरा मोडल में गेटवे का पता सहेजें, या ऐप को गेटवे के पते से खोलें।'
+        : 'This web app\'s server has no AI key set and no Raspberry Pi gateway saved, so I cannot describe scenes or answer questions. Nothing was sent anywhere. Save your gateway address in the camera modal, or open this app from the gateway itself.')
       : (hi
         ? 'कोई उत्तर नहीं मिला। कुछ भी भेजा नहीं गया।'
         : 'No answer came back. Nothing was sent.');
@@ -149,15 +171,10 @@ export const App: React.FC = () => {
   const [aiResponse, setAiResponse] = useState<string>(
     // Honest placeholder: nothing has been analysed yet. A fabricated scene
     // description here would be read aloud by screen readers as if it were real.
-    //
-    // It also used to say "BlindSight ready" unconditionally, which is not true in
-    // the deployed build: with no key in the browser and no gateway saved, a
-    // double-tap cannot produce a description at all. Screen readers read this
-    // aloud on load, so announcing readiness for a feature that cannot run is the
-    // same defect as a fabricated description, only quieter. Availability is
-    // synchronous, so the greeting can be decided rather than assumed.
+    // The server probe is asynchronous, so the first words never claim readiness;
+    // the effect below replaces them only after a real answer from /api/ai.
     () => VisionAiService.keyAvailability() === 'none'
-      ? "BlindSight is running, but no AI key and no Raspberry Pi gateway are set, so describing a scene will not work yet. Save your gateway address in the camera modal, or open this app from the gateway itself. Nothing has been analysed."
+      ? "BlindSight is running, but no AI service has answered yet. If the server has no key and no Raspberry Pi gateway is saved, describing a scene will not work yet. Nothing has been analysed."
       : "BlindSight ready. Double-tap to describe what is in front of you. Nothing has been analysed yet."
   );
   const [statusSubtitle, setStatusSubtitle] = useState<string>(
@@ -170,6 +187,30 @@ export const App: React.FC = () => {
   const silenceTimerRef = useRef<number | null>(null);
   const lastTapTimeRef = useRef<number>(0);
   const singleTapTimerRef = useRef<number | null>(null);
+
+  // Check the same-origin function once at startup. The greeting is read by
+  // screen readers, so it may only say "ready" after the server really reports a
+  // configured provider. No provider key or private response is involved.
+  useEffect(() => {
+    let active = true;
+    const checkingMessage = "BlindSight is running, but no AI service has answered yet.";
+
+    VisionAiService.probeServer().then(() => {
+      if (!active) return;
+      const availability = VisionAiService.keyAvailability();
+      setAiResponse((current) => {
+        if (!current.startsWith(checkingMessage)) return current;
+        if (availability !== 'none') {
+          return "BlindSight ready. Double-tap to describe what is in front of you. Nothing has been analysed yet.";
+        }
+        return "BlindSight is running, but its server has no AI key and no Raspberry Pi gateway is saved, so describing a scene will not work yet. Save your gateway address in the camera modal, or open this app from the gateway itself. Nothing has been analysed.";
+      });
+    });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Initialize ReflexService for telemetry & obstacle awareness
   useEffect(() => {
@@ -1215,6 +1256,9 @@ export const App: React.FC = () => {
 
           {/* Spoken Guidance / AI Response */}
           <p
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
             style={{
               fontSize: '1.3rem',
               fontWeight: 500,

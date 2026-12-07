@@ -1,4 +1,3 @@
-import { CompanionStateService, LANGUAGES } from './companionState';
 import { LanguageCode } from '../types';
 import { AssistantBrain } from './assistantBrain';
 import { ReflexService } from './reflexService';
@@ -33,6 +32,26 @@ export type GatewayOutcome =
   | 'rate-limited'
   | 'empty';
 
+/**
+ * Why the same-origin Vercel function did not produce an answer.
+ *
+ * The provider key lives only in that function's server environment. The browser
+ * never receives it, so a direct provider URL and a VITE_* credential do not
+ * exist in this client any more.
+ */
+export type ServerOutcome =
+  | 'not-tried'
+  | 'ok'
+  | 'no-key'
+  | 'no-vision-provider'
+  | 'unavailable'
+  | 'unreachable'
+  | 'auth-failed'
+  | 'rate-limited'
+  | 'declined'
+  | 'answered-without-looking'
+  | 'empty';
+
 export class VisionAiService {
   private static lastCapturedFrame: string | null = null;
 
@@ -44,65 +63,150 @@ export class VisionAiService {
     return this.lastCapturedFrame;
   }
 
-  static getGeminiApiKey(): string {
-    const envKey = (import.meta as any).env?.VITE_GEMINI_API_KEY || (import.meta as any).env?.GEMINI_API_KEY || "";
-    if (envKey && String(envKey).trim()) return String(envKey).trim();
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('blindsight_gemini_api_key');
-      if (stored && stored.trim()) return stored.trim();
-    }
-    return '';
-  }
+  // --------------------------------------------------------- Vercel AI proxy
+  private static readonly SERVER_AI_PATH = '/api/ai';
+  private static readonly SERVER_TIMEOUT_MS = 12000;
+  private static lastServerOutcome: ServerOutcome = 'not-tried';
 
-  static setGeminiApiKey(key: string): void {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('blindsight_gemini_api_key', key.trim());
-    }
-  }
-
-  static getGroqApiKey(): string {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('blindsight_groq_api_key');
-      if (stored && stored.trim()) return stored.trim();
-    }
-    const envKey = (import.meta as any).env?.VITE_GROQ_API_KEY || (import.meta as any).env?.GROQ_API_KEY;
-    return (envKey && String(envKey).trim()) || '';
-  }
-
-  static setGroqApiKey(key: string): void {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('blindsight_groq_api_key', key.trim());
-    }
+  static lastServer(): ServerOutcome {
+    return this.lastServerOutcome;
   }
 
   /**
-   * Whether any key is available at all, so a caller can tell "nothing was ever
-   * sent" apart from "the service was asked and returned nothing".
-   *
-   * Both direct paths below return null immediately when their key is blank, and
-   * in this web app that is the normal state: the two setters above have no
-   * caller anywhere in src, there is no key-entry field in the UI, and the
-   * deployed build has no VITE_GROQ_API_KEY - Vercel inlines that into the public
-   * bundle, which is exactly where a key must not live. So a null reply here is
-   * almost never the user mumbling, and reporting it as such sends them back to
-   * repeat a question that could not have been answered.
+   * Whether any answer path is available. The server is only reported after a
+   * real health probe: a Vercel build with no provider key must not greet a
+   * screen-reader user with a readiness claim for something that cannot run.
    */
-  static keyAvailability(): 'gemini' | 'groq' | 'gateway' | 'none' {
-    if (this.getGeminiApiKey()) return 'gemini';
-    if (this.getGroqApiKey()) return 'groq';
-    // No credential in the browser, but a Pi the user has pointed this app at can
-    // still answer using the key it holds. 'gateway' therefore means "there is a
-    // path that could work", and a failure after that should be explained from
-    // lastGateway() rather than as a missing key.
+  static keyAvailability(): 'server' | 'gateway' | 'none' {
+    if (this.lastServerOutcome === 'ok') return 'server';
     if (this.gatewayStatus() === 'configured') return 'gateway';
     return 'none';
   }
 
+  /** Ask the same-origin function whether its server environment has a key. */
+  static async probeServer(): Promise<boolean> {
+    if (typeof window === 'undefined') {
+      this.lastServerOutcome = 'unavailable';
+      return false;
+    }
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 3500);
+    try {
+      const res = await fetch(this.SERVER_AI_PATH, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: ctrl.signal,
+      });
+      window.clearTimeout(timer);
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok === true) {
+        this.lastServerOutcome = 'ok';
+        return true;
+      }
+      this.lastServerOutcome = res.status === 503 && data?.error === 'no_server_key'
+        ? 'no-key'
+        : 'unavailable';
+      return false;
+    } catch {
+      window.clearTimeout(timer);
+      this.lastServerOutcome = 'unreachable';
+      return false;
+    }
+  }
+
+  /**
+   * Ask the Vercel function to answer, using the key it holds server-side.
+   *
+   * Returns null whenever there is nothing trustworthy to say. In particular, a
+   * response to a request that carried a camera frame is only accepted when the
+   * function says it actually attached that frame to a vision provider.
+   */
+  static async queryServer(
+    prompt: string,
+    langCode: LanguageCode,
+    imageDataUrl?: string | null,
+  ): Promise<string | null> {
+    if (typeof window === 'undefined') {
+      this.lastServerOutcome = 'unavailable';
+      return null;
+    }
+
+    const askedAboutScene = Boolean(imageDataUrl);
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), this.SERVER_TIMEOUT_MS);
+    try {
+      const t0 = performance.now();
+      const res = await fetch(this.SERVER_AI_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt,
+          lang: langCode,
+          image: imageDataUrl || '',
+        }),
+        cache: 'no-store',
+        signal: ctrl.signal,
+      });
+      window.clearTimeout(timer);
+      const data = await res.json().catch(() => null);
+
+      if (res.status === 503 && data?.error === 'no_server_key') {
+        this.lastServerOutcome = 'no-key';
+        return null;
+      }
+      if (res.status === 503 && data?.error === 'no_vision_provider') {
+        this.lastServerOutcome = 'no-vision-provider';
+        return null;
+      }
+      if (res.status === 401 || res.status === 403) {
+        this.lastServerOutcome = 'auth-failed';
+        return null;
+      }
+      if (res.status === 429) {
+        this.lastServerOutcome = 'rate-limited';
+        return null;
+      }
+      if (!res.ok) {
+        const code = String(data?.error || '');
+        this.lastServerOutcome =
+          code === 'provider_empty' ? 'empty'
+            : code === 'provider_unreachable' || code === 'provider_timeout' ? 'unreachable'
+              : 'declined';
+        return null;
+      }
+      if (askedAboutScene && data?.imageAttached !== true) {
+        this.lastServerOutcome = 'answered-without-looking';
+        return null;
+      }
+      const reply = String(data?.reply || '').trim();
+      if (!reply) {
+        this.lastServerOutcome = 'empty';
+        return null;
+      }
+      this.lastServerOutcome = 'ok';
+      const latency = Math.round(performance.now() - t0);
+      const payloadBytes = imageDataUrl
+        ? Math.round((imageDataUrl.split(',')[1] || '').length * 0.75)
+        : 0;
+      ReflexService.recordCapture(
+        latency,
+        payloadBytes,
+        0,
+        `${String(data?.provider || 'server')} ${String(data?.model || '')}`.trim(),
+      );
+      return reply;
+    } catch {
+      window.clearTimeout(timer);
+      this.lastServerOutcome = 'unreachable';
+      return null;
+    }
+  }
+
   // ------------------------------------------------- Raspberry Pi gateway path
   /**
-   * The gateway the Pi runs. This is the only path that can work in the deployed
-   * web app, because it is the only one that does not need a key in the browser:
-   * the credential stays on the Pi and the phone sends the question instead.
+   * The gateway the Pi runs. This is the fallback path when no provider key is
+   * configured on Vercel (or when the deployment is offline): the credential
+   * stays on the Pi and the phone sends the question instead.
    *
    * Same storage key as EdgeCameraModal, so an address saved in the camera modal
    * also enables answers. There is deliberately NO default address here even
@@ -250,131 +354,28 @@ export class VisionAiService {
   /**
    * Answer a typed or spoken question that is not about a captured frame.
    *
-   * Same order as describeScene, minus the image. This exists because two call
-   * sites in App.tsx called queryGroqDirect directly, which returns null on its
-   * first line whenever the browser has no key - so a question that the Pi could
-   * perfectly well answer never reached it.
+   * The same-origin server function goes first, then the Pi. Neither path needs
+   * a provider credential in this public bundle.
    */
   static async queryText(prompt: string, langCode: LanguageCode): Promise<string | null> {
-    const geminiReply = await this.queryGeminiDirect(prompt, null, langCode);
-    if (geminiReply) return geminiReply;
-    const groqReply = await this.queryGroqDirect(prompt, langCode);
-    if (groqReply) return groqReply;
+    const serverReply = await this.queryServer(prompt, langCode);
+    if (serverReply) return serverReply;
     return await this.queryGateway(prompt, langCode);
   }
 
   /**
-   * Describes visual scene using Gemini multimodal vision with Groq fallback
+   * Describes a visual scene through the server function, then the Pi.
+   *
+   * A scene reply is only returned by either path when the corresponding service
+   * confirms it actually received the frame.
    */
   static async describeScene(imageDataUrl: string, langCode: LanguageCode, customPrompt?: string): Promise<string | null> {
     const prompt = customPrompt || (langCode === 'hi'
       ? 'आगे क्या दिख रहा है? बाधाओं और रास्ते का स्पष्ट 1-2 वाक्यों में वर्णन करें।'
       : 'Describe what is directly in front of the user in 1-2 clear, spatial sentences focusing on immediate obstacles, ground level, and clear walking paths.');
-    const geminiReply = await this.queryGeminiDirect(prompt, imageDataUrl, langCode);
-    if (geminiReply) return geminiReply;
-    const groqReply = await this.queryGroqDirect(prompt, langCode, imageDataUrl);
-    if (groqReply) return groqReply;
-    // No key in the browser, which is the normal state of this app. The gateway is
-    // the path that can still work, and the only one that never puts a credential
-    // in a public bundle.
+    const serverReply = await this.queryServer(prompt, langCode, imageDataUrl);
+    if (serverReply) return serverReply;
     return await this.queryGateway(prompt, langCode, imageDataUrl);
-  }
-
-  /**
-   * Directly queries Groq ultra-fast 120B parameter model
-   */
-  static async queryGroqDirect(prompt: string, langCode: LanguageCode, imageDataUrl?: string | null): Promise<string | null> {
-    const key = this.getGroqApiKey();
-    if (!key) return null;
-
-    const langName = langCode === 'hi' ? 'Hindi' : langCode === 'pa' ? 'Punjabi' : langCode === 'bn' ? 'Bengali' : 'English';
-    const sysPrompt = `You are BlindSight, a warm, observant, and dependable visual guide for a visually impaired user.
-
-LANGUAGE CONSISTENCY & RECOVERY:
-- The user's active session language is strictly: ${langName}.
-- ALWAYS respond strictly in ${langName}.
-- NEVER translate or switch languages when user input is quiet, whispered, or muffled.
-- If user input is muffled, completely ambiguous, or incomprehensible, say strictly:
-  ${langCode === 'hi' ? '"माफ़ कीजिए, समझ नहीं आया। क्या आप दोबारा बोल सकते हैं?"' : '"Sorry, I\'m not clear. Can you speak again?"'}
-- Speak at a natural, lively conversational speed.
-- Never lecture the user about language rules or list supported languages.
-- Keep observations clear, spatial, and conversational. Describe immediate surroundings, distances, and visible text naturally.
-- Absolutely no robotic lists, bullets, markdown asterisks, or emojis.
-
-APP CONTROL COMMAND TOKENS:
-Append actions cleanly when requested:
-- Pause playback and enter standby: [ACTION:PAUSE]
-- Resume active conversation: [ACTION:RESUME]
-- Open settings: [ACTION:GO_TO_SETTINGS]
-- Return to home: [ACTION:GO_TO_HOME]
-- Toggle flashlight: [ACTION:TORCH_ON] / [ACTION:TORCH_OFF]
-- Switch lens: [ACTION:SWITCH_CAMERA]
-- Read text: [ACTION:READ_TEXT]
-- Walking navigation: [ACTION:NAVIGATE <destination>]
-- Set Alarm: [ACTION:SET_ALARM:hour:minute:label]
-- Set Timer: [ACTION:SET_TIMER:seconds:label]
-- Make Call: [ACTION:CALL:number_or_name]
-- Set Reminder: [ACTION:SET_REMINDER:text]
-- Open App: [ACTION:OPEN_APP:name]`;
-
-    const models = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
-    for (const model of models) {
-      try {
-        const ctrl = new AbortController();
-        const timeout = setTimeout(() => ctrl.abort(), 6000);
-
-        let messages: any[];
-        if (imageDataUrl && model === 'qwen/qwen3.8-27b') {
-          const base64 = imageDataUrl.includes(',') ? imageDataUrl.split(',')[1] : imageDataUrl;
-          messages = [
-            { role: 'system', content: sysPrompt },
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text: prompt },
-                { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${base64}` } }
-              ]
-            }
-          ];
-        } else {
-          messages = [
-            { role: 'system', content: sysPrompt },
-            { role: 'user', content: prompt }
-          ];
-        }
-
-        const t0 = performance.now();
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${key}`
-          },
-          body: JSON.stringify({
-            model,
-            messages,
-            temperature: 0.2,
-            max_tokens: 40
-          }),
-          signal: ctrl.signal
-        });
-        clearTimeout(timeout);
-        if (res.ok) {
-          const data = await res.json();
-          const content = data?.choices?.[0]?.message?.content?.trim();
-          const latency = Math.round(performance.now() - t0);
-          if (content) {
-            // 0 tokens: Groq's reply is not inspected for usage here, and a made-up
-            // number would be presented to the user as a measurement.
-            ReflexService.recordCapture(latency, imageDataUrl ? Math.round(imageDataUrl.length * 0.75) : 800, 0, `Groq ${model}`);
-            return content;
-          }
-        }
-      } catch (e) {
-        console.warn('Groq direct query attempt notice:', e);
-      }
-    }
-    return null;
   }
 
   /**
@@ -385,7 +386,7 @@ Append actions cleanly when requested:
     try {
       if (!videoEl.videoWidth || !videoEl.videoHeight) return null;
       const canvas = document.createElement('canvas');
-      
+
       const isScreenPortrait = typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : true;
       const isVideoLandscape = videoEl.videoWidth > videoEl.videoHeight;
       const shouldRotate = forceRotate90 ?? (isScreenPortrait && isVideoLandscape);
@@ -420,114 +421,8 @@ Append actions cleanly when requested:
   }
 
   /**
-   * Directly queries Google Gemini Multimodal API with strict parameters:
-   * maxOutputTokens: 40, temperature: 0.2
-   */
-  static async queryGeminiDirect(
-    prompt: string,
-    imageDataUrl: string | null,
-    langCode: LanguageCode,
-    isVisionQuery: boolean = false
-  ): Promise<string | null> {
-    const key = this.getGeminiApiKey();
-    if (!key) return null;
-
-    try {
-      const parts: any[] = [];
-      const langName = langCode === 'hi' ? 'Hindi' : langCode === 'pa' ? 'Punjabi' : langCode === 'bn' ? 'Bengali' : 'English';
-      const sysInstruction = `You are BlindSight, a warm, observant, and dependable visual guide for a visually impaired user.
-
-LANGUAGE CONSISTENCY & RECOVERY:
-- The user's active session language is strictly: ${langName}.
-- ALWAYS respond strictly in ${langName}.
-- NEVER translate or switch languages when user input is quiet, whispered, or muffled.
-- If user input is muffled, completely ambiguous, or incomprehensible, say strictly:
-  ${langCode === 'hi' ? '"माफ़ कीजिए, समझ नहीं आया। क्या आप दोबारा बोल सकते हैं?"' : '"Sorry, I\'m not clear. Can you speak again?"'}
-- Speak at a natural, lively conversational speed.
-- Never lecture the user about language rules or list supported languages.
-- Keep observations clear, spatial, and conversational. Describe immediate surroundings, distances, and visible text naturally.
-- Absolutely no robotic lists, bullets, markdown asterisks, or emojis.
-
-APP CONTROL COMMAND TOKENS:
-Append actions cleanly when requested:
-- Pause playback and enter standby: [ACTION:PAUSE]
-- Resume active conversation: [ACTION:RESUME]
-- Open settings: [ACTION:GO_TO_SETTINGS]
-- Return to home: [ACTION:GO_TO_HOME]
-- Toggle flashlight: [ACTION:TORCH_ON] / [ACTION:TORCH_OFF]
-- Switch lens: [ACTION:SWITCH_CAMERA]
-- Read text: [ACTION:READ_TEXT]
-- Walking navigation: [ACTION:NAVIGATE <destination>]
-- Set Alarm: [ACTION:SET_ALARM:hour:minute:label]
-- Set Timer: [ACTION:SET_TIMER:seconds:label]
-- Make Call: [ACTION:CALL:number_or_name]
-- Set Reminder: [ACTION:SET_REMINDER:text]
-- Open App: [ACTION:OPEN_APP:name]`;
-
-      parts.push({ text: `${sysInstruction}\n\nUser Question: ${prompt}` });
-
-      let payloadBytes = 400;
-      if (isVisionQuery && imageDataUrl) {
-        const base64Data = imageDataUrl.includes(',') ? imageDataUrl.split(',')[1] : imageDataUrl;
-        payloadBytes = Math.round(base64Data.length * 0.75);
-        parts.push({
-          inline_data: {
-            mime_type: 'image/jpeg',
-            data: base64Data
-          }
-        });
-      }
-
-      const candidateModels = [
-        'gemini-1.5-flash',
-        'gemini-2.5-flash',
-        'gemini-3.8-flash',
-        'gemini-flash-latest'
-      ];
-
-      for (const model of candidateModels) {
-        try {
-          const t0 = performance.now();
-          const ctrl = new AbortController();
-          const timeout = setTimeout(() => ctrl.abort(), 7000);
-          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts }],
-              generationConfig: {
-                temperature: 0.2,
-                maxOutputTokens: 120
-              }
-            }),
-            signal: ctrl.signal
-          });
-          clearTimeout(timeout);
-
-          if (res.ok) {
-            const data = await res.json();
-            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-            const latency = Math.round(performance.now() - t0);
-            if (text && text.trim()) {
-              ReflexService.recordCapture(latency, payloadBytes, 0, model);
-              return text.trim();
-            }
-          } else if (res.status === 429) {
-            ReflexService.recordFallback(`Gemini ${model} 429 Rate Limit`, 'Groq LPU 120B');
-            break; // Immediately break to Groq fallback without freezing UI!
-          }
-        } catch {
-          ReflexService.recordFallback(`Gemini ${model} Network Timeout`, 'Groq LPU 120B');
-        }
-      }
-    } catch (e) {
-      ReflexService.recordFallback('Gemini Client Exception', 'Groq LPU 120B');
-    }
-    return null;
-  }
-
-  /**
-   * Answers a multimodal or conversational prompt
+   * Answers a multimodal or conversational prompt through the same two
+   * credential-free paths, with the offline assistant brain as the last resort.
    */
   static async askCompanion(
     prompt: string,
@@ -572,22 +467,17 @@ Append actions cleanly when requested:
       this.lastCapturedFrame = imageDataUrl;
     }
 
-    const isVisionRequest = isSceneQuery || !!imageDataUrl;
     const imageToUse = imageDataUrl || (isSceneQuery && useCamera ? this.lastCapturedFrame : null);
 
-    // 1. Primary: Gemini Multimodal Vision / Deep QA
-    const geminiReply = await this.queryGeminiDirect(prompt, imageToUse, langCode, isVisionRequest);
-    if (geminiReply) {
-      return { reply: geminiReply, ok: true, imageAttached: !!imageToUse };
+    const serverReply = await this.queryServer(prompt, langCode, imageToUse);
+    if (serverReply) {
+      return { reply: serverReply, ok: true, imageAttached: !!imageToUse };
+    }
+    const gatewayReply = await this.queryGateway(prompt, langCode, imageToUse);
+    if (gatewayReply) {
+      return { reply: gatewayReply, ok: true, imageAttached: !!imageToUse };
     }
 
-    // 2. Seamless Fast Fallback: Groq 120B LPU
-    const groqReply = await this.queryGroqDirect(prompt, langCode, imageToUse);
-    if (groqReply) {
-      return { reply: groqReply, ok: true, imageAttached: !!imageToUse };
-    }
-
-    // 3. Guaranteed Local Assistant Brain (never freezes or leaves user silent)
     const localReply = AssistantBrain.answer(prompt, langCode);
     return { reply: localReply, ok: true, reason: 'local-fallback' };
   }

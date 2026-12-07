@@ -9,7 +9,9 @@
   <link rel="alternate icon" type="image/png" href="/assets/img/favicon.png">
   <link rel="stylesheet" href="/assets/css/style.css">
 </head>
-<body>
+<body data-page="reference">
+
+  <a class="skip" href="#main">Skip to the content</a>
 
   <!-- Ambient Floating Mesh Glow Orbs -->
   <div class="ambient-glow-wrap" aria-hidden="true">
@@ -64,7 +66,7 @@
   </div>
 
   <!-- Main Container -->
-  <main class="wrap">
+  <main class="wrap" id="main">
     <div class="callout info" style="margin:22px 0 0;">
       This is the technical reference: wiring, firmware variants, the REST API and the build
       pipeline. For what BlindSight is, read <a href="/index.html" style="color:var(--sky);">the front page</a>;
@@ -491,10 +493,10 @@ python edge_server/server.py</pre>
 
   <!-- =================================================================== Command Palette Search Modal -->
   <div class="modal-backdrop" id="search-modal" aria-hidden="true">
-    <div class="search-modal">
+    <div class="search-modal" role="dialog" aria-modal="true" aria-label="Search documentation">
       <div class="modal-search-box">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-        <input type="text" class="modal-input" id="modal-search-input" placeholder="Search BlindSight documentation, commands, pins, APIs...">
+        <input type="text" class="modal-input" id="modal-search-input" placeholder="Search BlindSight documentation, commands, pins, APIs..." aria-label="Search documentation">
         <span class="modal-esc">ESC</span>
       </div>
       <div class="modal-results" id="modal-results">
