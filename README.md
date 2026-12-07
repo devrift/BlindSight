@@ -133,6 +133,10 @@ Configured in `firmware/esp32_glasses/BlindSight_Glasses.ino`:
 Full wiring, power tree, flashing order and pre-power checklist:
 [`docs/hardware/BlindSight_Glasses_Circuit_v3.html`](docs/hardware/BlindSight_Glasses_Circuit_v3.html).
 Pin data in table form: [`docs/hardware/GLASSES_V1_PIN_CHART.md`](docs/hardware/GLASSES_V1_PIN_CHART.md).
+The same data as a printable spreadsheet with a build checklist:
+[`docs/hardware/Blindsight_Pin_Connection_Chart.xlsx`](docs/hardware/Blindsight_Pin_Connection_Chart.xlsx).
+It is generated from the firmware by `tools/make_pin_chart_xlsx.py`, so do not
+edit it by hand — run the generator instead.
 
 **Neither build has been assembled.** Both firmware sketches compile in CI for
 their boards; the reflex tier that was demonstrated ran on the cane's HC-SR04

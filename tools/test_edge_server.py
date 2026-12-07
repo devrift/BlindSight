@@ -1093,45 +1093,137 @@ def main() -> int:
         check("a valid fingerprint is published",
               normalised.get("apkSigningSha256", "") != "", str(normalised)[:60])
 
-        # Now run the workflow's OWN extraction pipeline against synthetic keytool
-        # output, with keytool stubbed. That step only executes on main, so a
-        # parsing bug in it is invisible until an APK ships without the field -
-        # and it had exactly one: awk -F': *' splits on every colon, including the
-        # ones inside the fingerprint, so $2 was "00". The validator rejected it,
-        # the field was omitted, and that looked like the intended tolerance for an
-        # unreadable certificate, so nothing complained. Testing the shipped text
-        # rather than a copy of it is the only way to catch that before publish.
+        # Now run the workflow's OWN extraction, not a copy of it. That step only
+        # executes on main, so a bug in it is invisible until an APK ships without
+        # the field - which has now happened twice. The first was awk -F': *'
+        # splitting on every colon. The second was the tool itself: keytool
+        # -printcert -jarfile reads v1 (JAR) signatures only, and a debug build at
+        # minSdk 26 is signed v2/v3 only, so on a real runner it printed "Not a
+        # signed jar file". Both rounds of tests passed anyway, because every
+        # fixture was keytool-shaped. A synthetic fixture proves the parser works on
+        # the output you imagined, not on the output the tool produces.
+        #
+        # So this drives the shipped lines end to end: it builds a fake ANDROID_HOME
+        # containing build-tools/<ver>/apksigner, which exercises the workflow's own
+        # discovery glob and version sort rather than a path handed to it.
         workflow = REPO_ROOT / ".github" / "workflows" / "android.yml"
         assert workflow.is_file(), "android.yml is missing"
-        pipeline_match = re.search(r'SIGNING="\$\((.*?)\)"', workflow.read_text(), re.DOTALL)
-        check("the workflow still extracts the APK signing fingerprint",
-              pipeline_match is not None)
-        if pipeline_match is not None:
-            pairs = [f"{i:02X}" for i in range(32)]
-            # The SHA1 line and the SHA256withRSA line are both decoys: an
-            # extraction that is not anchored to the fingerprint line grabs one.
-            fixture = ("Certificate fingerprints:\n"
-                       f"\t SHA1: {':'.join(pairs[:20])}\n"
-                       f"\t SHA256: {':'.join(pairs)}\n"
-                       "Signature algorithm name: SHA256withRSA\n")
-            with tempfile.TemporaryDirectory() as stub_dir:
-                stub = Path(stub_dir) / "keytool"
-                stub.write_text('#!/bin/sh\nprintf "%s" "$FIXTURE"\n')
-                stub.chmod(0o755)
+        workflow_text = workflow.read_text()
+        pairs = [f"{i:02X}" for i in range(32)]
+        colon_hex = ":".join(pairs)
+        bare_hex = "".join(pairs).lower()
+
+        # Realistic apksigner output. Every other digest line is a decoy: SHA-1 and
+        # MD5 sit on similarly named lines, and the "Verified using ... scheme"
+        # lines contain the word SHA too.
+        apksigner_fixture = (
+            "Verifies\n"
+            "Verified using v1 scheme (JAR signing): false\n"
+            "Verified using v2 scheme (APK Signature Scheme v2): true\n"
+            "Verified using v3 scheme (APK Signature Scheme v3): false\n"
+            "Number of signers: 1\n"
+            "Signer #1 certificate DN: CN=Android Debug, O=Android, C=US\n"
+            f"Signer #1 certificate SHA-256 digest: {bare_hex}\n"
+            f"Signer #1 certificate SHA-1 digest: {''.join(pairs[:20]).lower()}\n"
+            f"Signer #1 certificate MD5 digest: {''.join(pairs[:16]).lower()}\n"
+        )
+        # Realistic keytool output, for the fallback path - and it carries a
+        # DIFFERENT digest on purpose. If both stubs returned the same fingerprint,
+        # a silently failing apksigner discovery would fall through to keytool and
+        # still produce the expected value, so the test would pass without apksigner
+        # ever running. Disagreeing stubs are what make "apksigner was used" and
+        # "apksigner failed but keytool saved it" distinguishable.
+        fallback_pairs = [f"{(i + 128) % 256:02X}" for i in range(32)]
+        fallback_hex = ":".join(fallback_pairs)
+        keytool_fixture = (
+            "Certificate fingerprints:\n"
+            f"\t SHA1: {':'.join(p[:2] for p in fallback_pairs[:20])}\n"
+            f"\t SHA256: {fallback_hex}\n"
+            "Signature algorithm name: SHA256withRSA\n"
+        )
+        assert fallback_hex != colon_hex, "the two stubs must disagree"
+
+        region_start = workflow_text.index('APKSIGNER="$(ls')
+        region_end = workflow_text.index('if [ -n "$SIGNING" ]; then', region_start)
+        region = workflow_text[region_start:region_end]
+        check("the workflow discovers apksigner before falling back to keytool",
+              region.index("apksigner") < region.index("keytool"),
+              "apksigner reads v2/v3 signatures; keytool cannot")
+
+        def run_extraction(apksigner_present: bool) -> str:
+            """Run the shipped lines with stubbed tools and return $SIGNING."""
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                fake_home = root / "android-home"
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
                 env = dict(os.environ)
-                env["PATH"] = f"{stub_dir}{os.pathsep}{env.get('PATH', '')}"
-                env["FIXTURE"] = fixture
+                if apksigner_present:
+                    # Two versions, so the glob and the `sort -V | tail -1` that
+                    # picks the newest are both exercised rather than assumed.
+                    for version in ("34.0.0", "36.0.0"):
+                        tool_dir = fake_home / "build-tools" / version
+                        tool_dir.mkdir(parents=True)
+                        stub = tool_dir / "apksigner"
+                        stub.write_text('#!/bin/sh\nprintf "%s" "$APKSIGNER_FIXTURE"\n')
+                        stub.chmod(0o755)
+                    env["APKSIGNER_FIXTURE"] = apksigner_fixture
+                else:
+                    (fake_home / "build-tools").mkdir(parents=True)
+                stub = bin_dir / "keytool"
+                stub.write_text('#!/bin/sh\nprintf "%s" "$KEYTOOL_FIXTURE"\n')
+                stub.chmod(0o755)
+                env["KEYTOOL_FIXTURE"] = keytool_fixture
+                env["ANDROID_HOME"] = str(fake_home)
+                env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
                 # check=False on purpose: whatever the pipeline printed is the
                 # evidence, and raising here would hide a malformed extraction
                 # behind a Python traceback instead of reporting it as a failure.
-                extracted = subprocess.run(
-                    ["bash", "-c", pipeline_match.group(1)],
-                    capture_output=True, text=True, env=env, timeout=30,
+                result = subprocess.run(
+                    ["bash", "-c", region + '\nprintf "%s" "$SIGNING"'],
+                    capture_output=True, text=True, env=env, timeout=60,
                     check=False,
-                ).stdout.strip()
-            check("the shipped keytool pipeline yields a usable fingerprint",
-                  writer.normalise_fingerprint(extracted) == ":".join(pairs),
-                  f"extracted {extracted!r}")
+                )
+                if result.returncode != 0:
+                    return f"<exit {result.returncode}: {result.stderr.strip()[:120]}>"
+                return result.stdout.strip()
+
+        found = run_extraction(True)
+        check("the shipped apksigner pipeline yields a usable fingerprint",
+              writer.normalise_fingerprint(found) == colon_hex,
+              f"extracted {found!r}")
+        check("with build-tools present the fingerprint came from apksigner, "
+              "not from the keytool fallback",
+              writer.normalise_fingerprint(found)
+              != writer.normalise_fingerprint(fallback_hex),
+              f"extracted {found!r}, which is the keytool stub's value - so "
+              "discovery of apksigner failed and the test would not have noticed")
+
+        fallback = run_extraction(False)
+        check("with no apksigner the workflow falls back to keytool",
+              writer.normalise_fingerprint(fallback) == fallback_hex,
+              f"extracted {fallback!r}")
+
+        # Both tools print a fingerprint in a different shape - apksigner as 64 bare
+        # lowercase hex, keytool as 32 colon-separated uppercase pairs - and the
+        # published field has to be identical whichever produced it, or the app
+        # compares against a value that depends on how CI happened to read it.
+        check("both formats normalise to the same published fingerprint",
+              writer.normalise_fingerprint(bare_hex)
+              == writer.normalise_fingerprint(colon_hex) == colon_hex)
+        check("a fingerprint one hex digit short is still rejected, not padded",
+              writer.normalise_fingerprint(bare_hex[:-1]) == "")
+        # Anchor on the warning TAGS, not on the word "apksigner" - that word
+        # appears throughout this file, so a check that merely looked for it passed
+        # with the whole diagnostic block deleted. These warnings are what made
+        # "Not a signed jar file" visible in the runner annotations instead of
+        # invisible behind a silently omitted field.
+        check("extraction failure still reports what apksigner said",
+              "::warning::apksigner" in workflow_text)
+        check("extraction failure still reports what keytool said",
+              "::warning::keytool output was" in workflow_text)
+        check("a missing apksigner is named as a discovery problem, not silence",
+              "apksigner not found under" in workflow_text)
 
     update_helper = (REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
                      / "service" / "AppUpdateHelper.kt")

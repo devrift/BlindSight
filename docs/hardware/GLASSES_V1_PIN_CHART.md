@@ -9,6 +9,12 @@
 > the BLE and ESP-NOW contracts, the Raspberry Pi gateway and a pre-power
 > checklist. `tools/check_hardware_docs.py` runs in CI and fails the build if this
 > chart, that diagram and the firmware stop agreeing about a pin number.
+>
+> **Spreadsheet version:** `Blindsight_Pin_Connection_Chart.xlsx` in this same
+> folder — the same pins, plus a printable tick-off build checklist and a power
+> plan. It is *generated* from `BlindSight_Glasses.ino` by
+> `tools/make_pin_chart_xlsx.py`; do not hand-edit it. The same CI check fails the
+> build if the workbook and the firmware disagree.
 
 ## Overview (matches the design render)
 

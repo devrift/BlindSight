@@ -22,8 +22,12 @@ from __future__ import annotations
 
 import collections
 import re
+import subprocess
+import sys
+import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
+from xml.etree import ElementTree
 
 from verify_wav import EXPECTED_TEXT
 
@@ -31,6 +35,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 DIAGRAM = REPO_ROOT / "docs/hardware/BlindSight_Glasses_Circuit_v3.html"
 PIN_CHART = REPO_ROOT / "docs/hardware/GLASSES_V1_PIN_CHART.md"
+PIN_XLSX = REPO_ROOT / "docs/hardware/Blindsight_Pin_Connection_Chart.xlsx"
+PIN_XLSX_GENERATOR = REPO_ROOT / "tools/make_pin_chart_xlsx.py"
 GLASSES_INO = REPO_ROOT / "firmware/esp32_glasses/BlindSight_Glasses.ino"
 CAM_INO = REPO_ROOT / "firmware/esp32_cam/BlindSight_Camera.ino"
 CANE_DIAGRAM = REPO_ROOT / "docs/hardware/Blindsight_Wiring_Diagram_v2.html"
@@ -139,6 +145,55 @@ def pin_table_rows(source: str) -> dict[str, str]:
         if len(cells) >= 3:
             rows[cells[1]] = cells[2]
     return rows
+
+
+_SPREADSHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+
+def read_workbook(target) -> list[tuple[str, list[list[str]]]]:
+    """Read an xlsx into [(sheet name, rows of cell text)].
+
+    Standard library only, because CI installs nothing beyond flask and
+    reportlab. xlsx is a zip of XML parts; strings may be shared or inline, and
+    the workbook in this repository uses inline, so both are handled. A reader
+    that only understood shared strings reported this file as entirely empty,
+    which is how a stale chart nearly went unexamined.
+
+    `target` is a Path or bytes.
+    """
+    if isinstance(target, bytes):
+        import io
+
+        source = io.BytesIO(target)
+    else:
+        source = target
+    with zipfile.ZipFile(source) as bundle:
+        names = set(bundle.namelist())
+        workbook = ElementTree.fromstring(bundle.read("xl/workbook.xml"))
+        sheets = [node.get("name") for node in workbook.iter(_SPREADSHEET_NS + "sheet")]
+        out: list[tuple[str, list[list[str]]]] = []
+        for index, name in enumerate(sheets, 1):
+            part = f"xl/worksheets/sheet{index}.xml"
+            if part not in names:
+                out.append((name or "", []))
+                continue
+            root = ElementTree.fromstring(bundle.read(part))
+            rows: list[list[str]] = []
+            for row in root.findall(f".//{_SPREADSHEET_NS}row"):
+                cells: list[str] = []
+                for cell in row.findall(f"{_SPREADSHEET_NS}c"):
+                    inline = cell.find(f"{_SPREADSHEET_NS}is")
+                    if inline is not None:
+                        cells.append("".join(
+                            node.text or ""
+                            for node in inline.iter(_SPREADSHEET_NS + "t")))
+                        continue
+                    value = cell.find(f"{_SPREADSHEET_NS}v")
+                    cells.append(value.text if value is not None and value.text
+                                 else "")
+                rows.append(cells)
+            out.append((name or "", rows))
+        return out
 
 
 def main() -> int:
@@ -364,6 +419,129 @@ def main() -> int:
     check("the diagram is reachable from a reader's table of contents",
           re.search(r'href="#pin-table"|id="contents"', diagram) is not None)
 
+    # ----------------------------------------------------- the Excel pin chart
+    # This workbook existed for a long time describing three HC-SR04 ultrasonic
+    # sensors: GPIO 13/14/27 wired as TRIG outputs, three ECHO lines through
+    # soldered voltage dividers into GPIO 34/35/39, and the sensors on the 5 V
+    # bus. The firmware drives three VL53L0X laser sensors instead, on those same
+    # three pins as XSHUT, over an I2C bus the workbook never mentioned. No tool
+    # read the file and no document linked to it, so nothing noticed.
+    #
+    # It is now generated from the sketches by tools/make_pin_chart_xlsx.py and
+    # checked here. The comparisons are against parsed cell CONTENT, never file
+    # bytes: zip output depends on the zlib build, so a byte comparison would
+    # fail on a runner that happens to compress differently.
+    check("the Excel pin chart exists", PIN_XLSX.is_file(),
+          f"{PIN_XLSX.name} is missing from docs/hardware/")
+    sheets: dict[str, list[list[str]]] = {}
+    if PIN_XLSX.is_file():
+        try:
+            sheets = dict(read_workbook(PIN_XLSX))
+        except (zipfile.BadZipFile, ElementTree.ParseError, KeyError,
+                IndexError) as exc:
+            # A corrupt or truncated workbook must be reported as a failed check,
+            # not raised: an unhandled exception here would abort the run and the
+            # remaining hardware checks would silently never happen.
+            check("the Excel pin chart is a readable workbook", False, repr(exc))
+    if sheets:
+        check("the Excel pin chart has the sheets a builder needs",
+              {"Main ESP32 pins", "VL53L0X sensors", "Build checklist"} <= set(sheets),
+              f"found {sorted(sheets)}")
+
+        def cell_text(sheet: str) -> str:
+            return " ".join(" ".join(row) for row in sheets.get(sheet, []))
+
+        def rows_containing(sheet: str, needle: str) -> list[list[str]]:
+            return [row for row in sheets.get(sheet, [])
+                    if any(needle in (cell or "") for cell in row)]
+
+        main_sheet, sensor_sheet = "Main ESP32 pins", "VL53L0X sensors"
+        for name in ("I2C_SDA", "I2C_SCL", "XSHUT_L", "XSHUT_C", "XSHUT_R",
+                     "BUTTON", "I2S_BCK", "I2S_WS", "I2S_DIN"):
+            if name not in pins:
+                continue
+            want = pins[name]
+            # The symbol and its firmware value must sit on the SAME row. Two
+            # separate searches would pass on a sheet that listed the symbol in
+            # one place and an unrelated pin number in another.
+            matches = [row for row in sheets.get(main_sheet, [])
+                       if any(name == (cell or "").strip() for cell in row)
+                       and any(want == re.sub(r"^GPIO\s*", "", cell or "").strip()
+                               for cell in row)]
+            check(f"the Excel chart wires {name} to GPIO {want}", bool(matches),
+                  f"no row pairs {name} with {want}")
+
+        for role, xshut, addr in (("LEFT", "XSHUT_L", "ADDR_L"),
+                                  ("CENTRE", "XSHUT_C", "ADDR_C"),
+                                  ("RIGHT", "XSHUT_R", "ADDR_R")):
+            if xshut not in pins or addr not in pins:
+                continue
+            rows = rows_containing(sensor_sheet, role)
+            check(f"the Excel chart documents the {role} VL53L0X", bool(rows),
+                  f"no row for {role} on the sensor sheet")
+            joined = " ".join(" ".join(r) for r in rows)
+            check(f"the {role} sensor row gives XSHUT GPIO {pins[xshut]}",
+                  pins[xshut] in joined, joined[:80])
+            check(f"the {role} sensor row gives address {pins[addr]}",
+                  pins[addr].lower() in joined.lower(), joined[:80])
+            check(f"the {role} sensor row puts VCC on 3V3, not the 5 V bus",
+                  "3V3" in joined, joined[:80])
+
+        # Scoped to the sensor sheet on purpose. The first sheet legitimately
+        # names the old HC-SR04 wiring in a table that says DO NOT BUILD IT, so a
+        # repository-wide ban on those words would fail on the warning that
+        # exists to prevent the mistake.
+        sensors = cell_text(sensor_sheet)
+        check("the sensor sheet does not tell anyone to use the 5 V bus",
+              "5 V BUS" not in sensors.upper() and "5V BUS" not in sensors.upper(),
+              "a VL53L0X on the 5 V rail is out of spec")
+        check("the sensor sheet never asks for an ECHO divider",
+              "ECHO" not in sensors.upper(),
+              "a VL53L0X has no echo pin; only an HC-SR04 does")
+        check("the sensor sheet records the 10 kOhm XSHUT pulldown",
+              "10 k" in sensors.lower() or "10k" in sensors.lower(),
+              "without it two sensors wake at 0x29 and the bus locks up")
+
+        # Row-scoped, not a search of the whole sheet. "GPIO 21" appears in the
+        # checklist for the SDA wire; a sheet-wide substring test would also pass
+        # if that row were deleted while some other row mentioned the same pin,
+        # and it passed a mutation that rewrote the SDA row's destination. A
+        # checklist row has to name BOTH ends of the wire to count as that wire.
+        checklist_rows = sheets.get("Build checklist", [])
+
+        def wire_listed(pin_value: str, destination: str) -> bool:
+            return any(pin_value in " ".join(row) and destination in " ".join(row)
+                       for row in checklist_rows)
+
+        for name, destination in (("I2C_SDA", "SDA"), ("I2C_SCL", "SCL")):
+            if name in pins:
+                check(f"the build checklist includes the {name} wire",
+                      wire_listed(f"GPIO {pins[name]}", destination),
+                      f"no row pairs GPIO {pins[name]} with {destination}; a "
+                      "connection missing from the checklist does not get made")
+        for name in ("XSHUT_L", "XSHUT_C", "XSHUT_R"):
+            if name in pins:
+                check(f"the build checklist includes the {name} wire",
+                      wire_listed(f"GPIO {pins[name]}", "XSHUT"),
+                      f"no row pairs GPIO {pins[name]} with an XSHUT pin")
+        check("the build checklist includes the 3V3 supply for the sensors",
+              wire_listed("3V3", "VL53L0X"),
+              "the sensors must not be fed from the 5 V bus")
+
+        # Currency: regenerate in memory and compare content. Run as a subprocess
+        # because the generator imports this module, and importing it back here
+        # would be circular.
+        if PIN_XLSX_GENERATOR.is_file():
+            result = subprocess.run(
+                [sys.executable, str(PIN_XLSX_GENERATOR), "--check"],
+                capture_output=True, text=True, timeout=120, check=False)
+            check("the Excel pin chart is current with the firmware",
+                  result.returncode == 0,
+                  (result.stdout + result.stderr).strip()[:200])
+        else:
+            check("the Excel pin chart generator exists", False,
+                  "tools/make_pin_chart_xlsx.py is missing")
+
     # ------------------------------------------------------------------- discoverability
     # A diagram nobody links to is a diagram nobody reads. It must be named by the
     # documents a builder actually opens.
@@ -373,9 +551,13 @@ def main() -> int:
         if not path.is_file():
             check(f"{doc} exists", False)
             continue
+        text = path.read_text(encoding="utf-8")
         check(f"{doc} links to the glasses circuit diagram",
-              DIAGRAM.name in path.read_text(encoding="utf-8"),
-              f"{DIAGRAM.name} is never mentioned")
+              DIAGRAM.name in text, f"{DIAGRAM.name} is never mentioned")
+        # The stale HC-SR04 workbook survived partly because nothing pointed at
+        # it, so nobody compared it with anything. It is held to the same rule.
+        check(f"{doc} links to the Excel pin chart",
+              PIN_XLSX.name in text, f"{PIN_XLSX.name} is never mentioned")
 
     print(f"{COUNT - len(FAILURES)}/{COUNT} hardware-document checks passed")
     return 1 if FAILURES else 0
