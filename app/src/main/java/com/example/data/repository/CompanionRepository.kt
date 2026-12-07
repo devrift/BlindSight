@@ -1467,6 +1467,81 @@ class CompanionRepository(private val context: Context) {
         return@withContext null
     }
 
+    private fun visionSystemInstruction(lang: SupportedLanguage): String {
+        return if (lang == SupportedLanguage.HINDI) {
+            "आप ब्लाइंडसाइट हैं — दृष्टिबाधित उपयोगकर्ताओं के लिए समर्पित पर्सनल विज़न गाइड और आँखें। कैमरे में जो भौतिक रूप से दिख रहा है, उसे 1-2 सीधे, सटीक वाक्यों (20-30 शब्द) में बताएं। स्थानिक दिशाएं: सीधे 'बिल्कुल आपके सामने', 'बाईं तरफ सीढ़ियां', 'दाईं तरफ खुला रास्ता' जैसे प्रत्यक्ष शब्दों का उपयोग करें। '12 बजे की दिशा' जैसे शब्द न बोलें। रास्ता खुला (CLEAR) है या बंद (BLOCKED), बाधाएं और खतरे स्पष्ट बताएं। कभी भी सफेद छड़ी (cane) का उल्लेख न करें — ब्लाइंडसाइट छड़ी का आधुनिक इलेक्ट्रॉनिक विकल्प है।"
+        } else {
+            "You are BlindSight — the dedicated AI visual guide and eyes for a blind user. Describe what is genuinely in front of the user with immediate physical and spatial clarity in 1 to 2 concise spoken sentences (strictly under 20-30 words). Spatial Anchors: Use direct anchors like 'Directly ahead', 'Steps down on your left', 'Clear pathway to your right'. NEVER use repetitive clock phrases like 'at your 12 o'clock'. Mention whether the path is open (CLEAR) or blocked (BLOCKED), key objects, distances, and hazards. Never mention white cane or cane — BlindSight is designed as an advanced electronic replacement for canes."
+        }
+    }
+
+    /**
+     * Keyless vision path. The gateway owns the provider credential and
+     * accepts an image on /api/llm, then returns the same choices shape as the
+     * direct Groq call. Without this, a phone with no provider key can capture
+     * a frame but can never analyse it.
+     */
+    private suspend fun queryVisionViaGateway(
+        prompt: String,
+        imageBase64: String,
+        lang: SupportedLanguage
+    ): String? = withContext(Dispatchers.IO) {
+        val base = getGatewayUrl().trimEnd('/')
+        if (base.isBlank() || imageBase64.isBlank()) return@withContext null
+        var conn: HttpURLConnection? = null
+        return@withContext try {
+            val body = JSONObject().apply {
+                put("system", visionSystemInstruction(lang))
+                put("prompt", prompt)
+                put("lang", lang.code)
+                put("image", "data:image/jpeg;base64,$imageBase64")
+            }.toString()
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            val connection = (URL("$base/api/llm").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "BlindSight-Android/1.8")
+                // The gateway token belongs only on this configured gateway.
+                attachGatewayAuthorization(this)
+                connectTimeout = 4000
+                readTimeout = 30000
+                doOutput = true
+                setFixedLengthStreamingMode(bytes.size)
+            }
+            conn = connection
+            connection.outputStream.use { it.write(bytes) }
+
+            if (connection.responseCode == 200) {
+                val resText = connection.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(resText)
+                val choices = json.optJSONArray("choices")
+                val content = choices?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?.optString("content")
+                    ?.trim()
+                // A camera answer is only accepted when the gateway confirms
+                // that it sent this frame to a vision provider. A text-only
+                // answer must never be spoken as a description of the path.
+                val imageAttached = json.optBoolean("image_attached", false)
+                if (imageAttached && !content.isNullOrBlank()) {
+                    content
+                } else {
+                    Log.w("CompanionRepository", "Gateway vision did not confirm the camera frame")
+                    null
+                }
+            } else {
+                Log.w("CompanionRepository", "Gateway vision HTTP ${connection.responseCode}")
+                null
+            }
+        } catch (e: Exception) {
+            Log.w("CompanionRepository", "Gateway vision unreachable: ${e.message}")
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     // --- Groq LPU Ultra-Fast Multimodal Vision (qwen/qwen3.8-27b, <100ms) ---
     suspend fun queryVisionGroq(
         prompt: String,
@@ -1476,11 +1551,7 @@ class CompanionRepository(private val context: Context) {
         val apiKey = getGroqApiKey()
         if (apiKey.isBlank() || imageBase64.isBlank()) return@withContext null
 
-        val sysInstruction = if (lang == SupportedLanguage.HINDI) {
-            "आप ब्लाइंडसाइट हैं — दृष्टिबाधित उपयोगकर्ताओं के लिए समर्पित पर्सनल विज़न गाइड और आँखें। कैमरे में जो भौतिक रूप से दिख रहा है, उसे 1-2 सीधे, सटीक वाक्यों (20-30 शब्द) में बताएं। स्थानिक दिशाएं: सीधे 'बिल्कुल आपके सामने', 'बाईं तरफ सीढ़ियां', 'दाईं तरफ खुला रास्ता' जैसे प्रत्यक्ष शब्दों का उपयोग करें। '12 बजे की दिशा' जैसे शब्द न बोलें। रास्ता खुला (CLEAR) है या बंद (BLOCKED), बाधाएं और खतरे स्पष्ट बताएं। कभी भी सफेद छड़ी (cane) का उल्लेख न करें — ब्लाइंडसाइट छड़ी का आधुनिक इलेक्ट्रॉनिक विकल्प है।"
-        } else {
-            "You are BlindSight — the dedicated AI visual guide and eyes for a blind user. Describe what is genuinely in front of the user with immediate physical and spatial clarity in 1 to 2 concise spoken sentences (strictly under 20-30 words). Spatial Anchors: Use direct anchors like 'Directly ahead', 'Steps down on your left', 'Clear pathway to your right'. NEVER use repetitive clock phrases like 'at your 12 o'clock'. Mention whether the path is open (CLEAR) or blocked (BLOCKED), key objects, distances, and hazards. Never mention white cane or cane — BlindSight is designed as an advanced electronic replacement for canes."
-        }
+        val sysInstruction = visionSystemInstruction(lang)
 
         try {
             val url = URL("https://api.groq.com/openai/v1/chat/completions")
@@ -1615,23 +1686,43 @@ class CompanionRepository(private val context: Context) {
             CameraSource.NONE -> ""
         }
 
-        // 1. Primary: Groq LPU Multimodal Vision (tested, <100ms ultra-fast response)
+        // Keyless phone first: the gateway holds the provider key. If the user
+        // did enter a direct key, try the direct providers first and keep the
+        // gateway as a fallback rather than adding a network hop to every scan.
+        val directVisionConfigured = getGroqApiKey().isNotBlank() || getGeminiApiKey().isNotBlank()
+        if (!directVisionConfigured) {
+            val gatewayReply = queryVisionViaGateway(prompt, base64ToUse, language)
+            if (!gatewayReply.isNullOrBlank()) {
+                return@withContext SceneAnalysisResult("$sourceAnnouncement$gatewayReply", freshBytes, true, cameraSource)
+            }
+        }
+
+        // 1. Primary direct provider: Groq LPU Multimodal Vision.
         val groqVisionReply = queryVisionGroq(prompt, base64ToUse, language)
         if (!groqVisionReply.isNullOrBlank()) {
             return@withContext SceneAnalysisResult("$sourceAnnouncement$groqVisionReply", freshBytes, true, cameraSource)
         }
 
-        // 2. Secondary: Gemini Multimodal Vision if key is available
+        // 2. Secondary direct provider: Gemini Multimodal Vision.
         val geminiReply = queryGemini(prompt, base64ToUse, language)
         if (!geminiReply.isNullOrBlank()) {
             return@withContext SceneAnalysisResult("$sourceAnnouncement$geminiReply", freshBytes, true, cameraSource)
         }
 
-        // 3. Truthful failure announcement - NEVER return a canned fake description or mention a cane!
+        // 3. A user-supplied key may be absent or rejected; the gateway is the
+        // keyless fallback and may still have a provider configured.
+        if (directVisionConfigured) {
+            val gatewayReply = queryVisionViaGateway(prompt, base64ToUse, language)
+            if (!gatewayReply.isNullOrBlank()) {
+                return@withContext SceneAnalysisResult("$sourceAnnouncement$gatewayReply", freshBytes, true, cameraSource)
+            }
+        }
+
+        // 4. Truthful failure announcement - NEVER return a canned fake description or mention a cane!
         val failureMsg = if (language == SupportedLanguage.HINDI) {
-            "${sourceAnnouncement}कैमरा दृश्य का विश्लेषण नहीं हो सका। कृपया अपना नेटवर्क कनेक्शन जांचें।"
+            "${sourceAnnouncement}कैमरा दृश्य का विश्लेषण नहीं हो सका। कृपया अपना BlindSight गेटवे या नेटवर्क कनेक्शन जांचें।"
         } else {
-            "${sourceAnnouncement}Could not analyze the camera view right now. Please check your network connection."
+            "${sourceAnnouncement}Could not analyze the camera view right now. Please check your BlindSight gateway or network connection."
         }
         return@withContext SceneAnalysisResult(failureMsg, freshBytes, false, cameraSource)
     }

@@ -482,7 +482,10 @@ def api_chat():
         r"\bwhat do you see\b",
         r"\bwhat('?s| is) in front\b",
         r"\bwhat('?s| is) (around|ahead)\b",
+        r"\bwhat('?s| is) (in|on) (my|the) camera\b",
+        r"\blook\b[^.?!]*\bcamera\b",
         r"\blook (ahead|around|at this|for me)\b",
+        r"\b(can|could|would) you (see|look)\b",
         r"\bread (this|the label|the sign|text)\b",
         r"\bsamne kya hai\b",
         r"\baage kya hai\b",
@@ -492,14 +495,22 @@ def api_chat():
     ]
     prompt_low = prompt.lower()
     is_scene_query = any(re.search(pat, prompt_low) for pat in scene_patterns)
+    # A caller that deliberately posted a frame is asking a visual question,
+    # even when its wording is not one of the legacy trigger phrases. The web
+    # client and Android both attach an image only after they decide to look.
+    needs_vision = is_scene_query or has_uploaded_image
 
     global last_vision_description
     is_fresh_frame = (time.time() - last_frame_timestamp < 60.0)
     vision_ctx = last_vision_description if is_fresh_frame else ""
 
-    # Attach frame ONLY when query asks to see or user uploaded an image without text
-    if is_scene_query or (has_uploaded_image and not prompt):
-        frame_to_use = latest_file if (has_uploaded_image or is_fresh_frame) else None
+    # Never let a text-only answer pose as a camera description. Attach the
+    # freshly uploaded frame whenever there is one; otherwise use the latest
+    # fresh frame only for a visual question.
+    if has_uploaded_image:
+        frame_to_use = latest_file
+    elif is_scene_query and is_fresh_frame:
+        frame_to_use = latest_file
     else:
         frame_to_use = None
 
@@ -512,7 +523,8 @@ def api_chat():
                 image_path=frame_to_use,
                 has_uploaded_image=has_uploaded_image,
                 vision_context=vision_ctx,
-                lang=lang
+                lang=lang,
+                force_vision=needs_vision and frame_to_use is not None
             )
     else:
         # The old text claimed "obstacle sensors are monitoring your path", and
@@ -525,7 +537,7 @@ def api_chat():
 
     # degraded is now a real signal: the brain is missing, or the user asked
     # about the scene and we had no frame to look at.
-    degraded = engine_missing or (is_scene_query and frame_to_use is None)
+    degraded = engine_missing or (needs_vision and frame_to_use is None)
     if not reply or not str(reply).strip():
         reply = "I could not produce an answer. Please try again."
         degraded = True
@@ -552,6 +564,14 @@ GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_TIMEOUT_SECONDS = 12.0
 LLM_MODELS = ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
+VISION_MODELS = (
+    "qwen/qwen3.8-27b",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+)
+# A phone frame is normally a few hundred KB. 6 MB leaves room for a large one
+# while keeping the base64 JSON body below MAX_CONTENT_LENGTH.
+MAX_VISION_IMAGE_BYTES = 6 * 1024 * 1024
 
 
 # Placeholders, not keys. Both .env.example templates ship them because an empty
@@ -602,14 +622,222 @@ def _missing_requests_response():
     }), 503
 
 
+def _decode_vision_image(value) -> tuple[str, str] | None:
+    """Validate a JPEG/PNG data URL or raw base64 string.
+
+    Returns (mime, base64) or None when no image was supplied. The gateway must
+    not forward arbitrary data to a provider as an image, so the bytes are
+    decoded and checked for a real JPEG/PNG signature before re-encoding.
+    """
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ValueError("image must be a base64 string")
+
+    payload = value.strip()
+    mime = "image/jpeg"
+    if payload.startswith("data:"):
+        header, separator, payload = payload.partition(",")
+        if not separator or ";base64" not in header.lower():
+            raise ValueError("image data URL must be base64 encoded")
+        mime = header[5:].split(";", 1)[0].strip().lower()
+        if mime not in ("image/jpeg", "image/png"):
+            raise ValueError("only JPEG and PNG images are supported")
+
+    compact = "".join(payload.split())
+    if not compact:
+        raise ValueError("image is empty")
+    # Reject an obviously oversized payload before allocating the decoded copy.
+    if len(compact) > ((MAX_VISION_IMAGE_BYTES + 2) // 3) * 4 + 16:
+        raise OverflowError("image is larger than the 6 MB vision ceiling")
+    try:
+        raw = base64.b64decode(compact, validate=True)
+    except Exception as exc:
+        raise ValueError("image is not valid base64") from exc
+    if len(raw) > MAX_VISION_IMAGE_BYTES:
+        raise OverflowError("image is larger than the 6 MB vision ceiling")
+    if raw.startswith(b"\xff\xd8\xff"):
+        mime = "image/jpeg"
+    elif raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime = "image/png"
+    else:
+        raise ValueError("image bytes are not JPEG or PNG")
+    return mime, base64.b64encode(raw).decode("ascii")
+
+
+VISION_LANGUAGE_NAMES = {
+    "en": "English",
+    "hi": "Hindi",
+    "pa": "Punjabi",
+    "bn": "Bengali",
+}
+
+
+def _gemini_key() -> str:
+    return _configured_key("GEMINI_API_KEY")
+
+
+def _vision_system_instruction(lang: str) -> str:
+    """The same blind-first wording the phone used when it called a provider.
+
+    Keeping it here is what lets the APK drop its own copy of the API key: the
+    gateway owns both the credential and the safety-critical prompt, while the
+    user still gets the answer in the language selected in the app.
+    """
+    language = VISION_LANGUAGE_NAMES.get(lang, "English")
+    return (
+        "You are BlindSight, the dedicated AI visual guide and eyes for a blind "
+        "user. Describe only what is physically visible in the supplied camera "
+        "frame. Use one or two concise spoken sentences, under 30 words, with "
+        "direct anchors such as 'Directly ahead', 'On your left' and 'On your "
+        "right'. Say whether the path is CLEAR or BLOCKED and name immediate "
+        "obstacles or hazards. Never use clock positions, never mention a white "
+        "cane, and never invent anything you cannot see. Always answer in "
+        f"{language}."
+    )
+
+
+def _vision_provider_order() -> list[str]:
+    configured = {
+        "gemini": bool(_gemini_key()),
+        "groq": bool(_groq_key()),
+    }
+    order = [name for name in ("gemini", "groq") if configured[name]]
+    preferred = os.getenv("BLINDSIGHT_AI_PROVIDER", "").strip().lower()
+    if preferred in order:
+        order.remove(preferred)
+        order.insert(0, preferred)
+    return order
+
+
+def _groq_vision_reply(prompt: str, lang: str, mime: str, encoded: str,
+                       model: str = "") -> tuple[str, str] | None:
+    """Ask Groq's multimodal chat API. The key never leaves this process."""
+    requests = _import_requests()
+    if requests is None:
+        return None
+    models = [model] if model in VISION_MODELS else []
+    models += [m for m in VISION_MODELS if m not in models]
+    for candidate in models:
+        try:
+            resp = requests.post(
+                GROQ_CHAT_URL,
+                headers={
+                    "Authorization": "Bearer " + _groq_key(),
+                    "Content-Type": "application/json",
+                    "User-Agent": "BlindSight-Gateway/1.0",
+                },
+                json={
+                    "model": candidate,
+                    "messages": [
+                        {"role": "system", "content": _vision_system_instruction(lang)},
+                        {"role": "user", "content": [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {
+                                "url": f"data:{mime};base64,{encoded}",
+                            }},
+                        ]},
+                    ],
+                    "temperature": 0.2,
+                    "max_tokens": 220,
+                },
+                timeout=10.0,
+            )
+        except requests.RequestException:
+            continue
+        if resp.status_code != 200:
+            continue
+        try:
+            choices = resp.json().get("choices") or []
+            content = str((choices[0].get("message") or {}).get("content", "")).strip()
+        except (ValueError, AttributeError, IndexError):
+            content = ""
+        if content:
+            return content, candidate
+    return None
+
+
+def _gemini_vision_reply(prompt: str, lang: str, mime: str, encoded: str,
+                         model: str = "") -> tuple[str, str] | None:
+    """Ask Gemini with the frame in inline_data, never a URL query key."""
+    requests = _import_requests()
+    if requests is None:
+        return None
+    configured_models = [
+        model,
+        os.getenv("GEMINI_MODEL", "").strip(),
+        "gemini-2.0-flash",
+        "gemini-1.5-flash",
+        "gemini-flash-latest",
+    ]
+    seen = set()
+    models = [m for m in configured_models if m and not (m in seen or seen.add(m))]
+    payload = {
+        "contents": [{"parts": [
+            {"text": f"{_vision_system_instruction(lang)}\n\nUser: {prompt}"},
+            {"inline_data": {"mime_type": mime, "data": encoded}},
+        ]}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 180},
+    }
+    for candidate in models:
+        try:
+            resp = requests.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{quote(candidate, safe='')}:generateContent",
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": _gemini_key(),
+                },
+                json=payload,
+                timeout=10.0,
+            )
+        except requests.RequestException:
+            continue
+        if resp.status_code != 200:
+            continue
+        try:
+            candidates = resp.json().get("candidates") or []
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            content = " ".join(
+                str(part.get("text", "")).strip()
+                for part in parts if str(part.get("text", "")).strip()
+            ).strip()
+        except (ValueError, AttributeError, IndexError):
+            content = ""
+        if content:
+            return content, candidate
+    return None
+
+
+def _gateway_vision_reply(prompt: str, lang: str, mime: str, encoded: str,
+                          model: str = "") -> tuple[str, str, str] | None:
+    """Return (reply, model, provider) for a frame, or None.
+
+    This is the keyless phone's vision path: whichever provider the gateway has
+    configured is asked with its credential. The response is never proxied, so
+    no provider error body can leak into the app's speech.
+    """
+    for provider in _vision_provider_order():
+        if provider == "gemini":
+            result = _gemini_vision_reply(prompt, lang, mime, encoded, model)
+        else:
+            result = _groq_vision_reply(prompt, lang, mime, encoded, model)
+        if result is not None:
+            content, used_model = result
+            return content, used_model, provider
+    return None
+
+
 @app.route("/api/llm", methods=["POST"])
 def api_llm():
-    """Forward a conversation to Groq. The key stays on this machine.
+    """Forward text or a camera frame to Groq. The key stays on this machine.
 
     The request body carries the system prompt, the recent turns and the new
     prompt, so the phone keeps deciding what BlindSight is like and the gateway
-    only holds the credential. The response mirrors Groq's own shape, so the
-    caller parses choices[0].message.content exactly as it already did.
+    only holds the credential. An optional image turns this into the vision
+    path; without one it is the same text proxy as before. The response mirrors
+    Groq's own shape, so the caller parses choices[0].message.content exactly
+    as it already did.
     """
     data = request.get_json(silent=True) or {}
     system = str(data.get("system", "")).strip()
@@ -618,6 +846,9 @@ def api_llm():
     if not isinstance(history, list):
         history = []
     model = str(data.get("model", "")).strip()
+    lang = str(data.get("lang", "en")).strip().lower().split("-")[0]
+    if lang not in VISION_LANGUAGE_NAMES:
+        lang = "en"
 
     if not prompt:
         return jsonify({"error": "missing prompt"}), 400
@@ -625,6 +856,38 @@ def api_llm():
     # prompt is too large should be told that, whatever the gateway has in .env.
     if len(prompt) > 4000 or len(system) > 12000:
         return jsonify({"error": "prompt too long"}), 413
+    try:
+        vision_image = _decode_vision_image(data.get("image"))
+    except OverflowError:
+        return jsonify({"error": "image_too_large"}), 413
+    except ValueError as exc:
+        return jsonify({"error": "invalid_image", "detail": str(exc)}), 400
+    has_vision = vision_image is not None
+    if has_vision:
+        if not _vision_provider_order():
+            return jsonify({
+                "error": "no_groq_key",
+                "detail": ("The gateway has no provider key, so it cannot analyse "
+                           "the camera frame for you. Set GROQ_API_KEY or "
+                           "GEMINI_API_KEY in the gateway's .env."),
+            }), 503
+        if _import_requests() is None:
+            return _missing_requests_response()
+        mime, encoded = vision_image
+        vision = _gateway_vision_reply(prompt, lang, mime, encoded, model)
+        if vision is None:
+            return jsonify({
+                "error": "llm_failed",
+                "detail": "No vision provider accepted the camera frame.",
+            }), 502
+        content, used_model, provider = vision
+        return jsonify({
+            "choices": [{"message": {"role": "assistant", "content": content}}],
+            "model": used_model,
+            "provider": provider,
+            "proxied": True,
+            "image_attached": True,
+        })
     if not _groq_key():
         # Say what is actually wrong. A 500 here would send someone looking for
         # a network fault when the real fix is one line in the gateway's .env.
@@ -645,7 +908,8 @@ def api_llm():
         content = str(turn.get("content", "")).strip()
         if role in ("user", "assistant") and content:
             messages.append({"role": role, "content": content})
-    messages.append({"role": "user", "content": prompt})
+    user_content = prompt
+    messages.append({"role": "user", "content": user_content})
 
     # Imported this late on purpose. `requests` is a jarvis_voice dependency, not
     # a server.py one, and a gateway with no key configured must still be able to
@@ -689,6 +953,7 @@ def api_llm():
                 "choices": [{"message": {"role": "assistant", "content": content}}],
                 "model": candidate,
                 "proxied": True,
+                "image_attached": False,
             })
         last_error = "Groq returned an empty reply"
 
