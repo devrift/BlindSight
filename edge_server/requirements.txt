@@ -7,3 +7,10 @@ onnxruntime>=1.16.0
 faster-whisper>=1.0.0
 piper-tts>=1.2.0
 gunicorn>=21.2.0
+# Not optional in practice. jarvis_voice.py loads edge_server/.env and the root
+# .env inside "try: from dotenv import load_dotenv ... except ImportError: pass",
+# so without this the import fails silently, no .env is read, GROQ_API_KEY stays
+# unset, and /api/llm and /api/transcribe answer 503 no_groq_key on a Pi that was
+# set up exactly as QUICKSTART.md describes. The gateway would look installed and
+# configured and simply never see the key.
+python-dotenv>=1.0.0

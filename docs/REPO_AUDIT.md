@@ -373,7 +373,7 @@ grouped by concern; each message cites the audit IDs it closes.
 | B4 | fixed (not compiled) | `audioPathFromReply()` ported into `.ino` and the PS1 sketch |
 | B5 | **partial** | `data/generate_clips.sh` + `tools/verify_wav.py` + `.gitignore` negation + docs. **Clips were NOT generated: no `espeak-ng` in this sandbox.** The offline fallback is still silent on a fresh clone until the one-command generator runs. |
 | B6 | fixed (not compiled) | 20 s bounded Wi-Fi wait in all five places; `loop()` always runs |
-| C1 | fixed (not run) | unit repointed at `edge_server/`, `Wants=network-online.target`, gunicorn, hardening. **No systemd/Pi here to execute it.** |
+| C1 | **partly regressed** | The unit does point at `edge_server/` and carries `Wants=network-online.target`, `NoNewPrivileges=true` and `PrivateTmp=true`. It does **not** use gunicorn: `ExecStart` is `.venv/bin/python server.py`, Flask's own development server, and `git log -S gunicorn` on that file is empty — the gunicorn entry recorded here was never in it. `gunicorn>=21.2.0` is declared in `edge_server/requirements.txt` and nothing invokes it. **No systemd/Pi here to execute it.** |
 | C2 | fixed | `blindsight/` deleted |
 | C3 | fixed | `channels` clamped to [1,2] in all copies |
 | C4 | fixed | `HTTP_TIMEOUT_MS = 60000` in all copies |
@@ -384,7 +384,7 @@ grouped by concern; each message cites the audit IDs it closes.
 | C9 | fixed (not browser-verified) | `scope: '/'` + `Service-Worker-Allowed: /` route; precache now reachable |
 | C10 | fixed | `respondWith` always resolves to a `Response` |
 | C11 | fixed | TTL sweeper thread + `sweep_runtime()`; tests |
-| C12 | fixed (not deployed) | `BLINDSIGHT_API_TOKEN` bearer auth + rate limit + gunicorn entry; loud startup warning |
+| C12 | **regressed — control lost** | Nothing in the repository reads `BLINDSIGHT_API_TOKEN` or `BLINDSIGHT_CHAT_RATE_LIMIT`; `/api/chat`, `/api/llm` and `/api/transcribe` accept any request from any device that can reach the Pi, and there is no request counting anywhere in `edge_server/`. The bearer auth, rate limit and gunicorn entry recorded here are absent from the current `server.py` — the gateway was re-expressed and the control did not survive it. Both `.env.example` templates went on advertising the knob, so copying one implied protection that did not exist; the phantom variables are now removed and CI fails if a documented variable is unread. Re-implementing auth means changing the Android client, the web client and the guides together, so it is recorded here rather than half-wired a second time. |
 | D1–D13 | fixed | see commits; D12 claims corrected, D7 untracked |
 
 ## New bugs found while fixing (not in the original audit)

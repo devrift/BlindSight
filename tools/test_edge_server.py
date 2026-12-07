@@ -85,6 +85,13 @@ def main() -> int:
     server = load_server()
     app = server.app
     app.testing = True
+    # app.testing makes Flask re-raise unhandled route exceptions, so one route
+    # that blows up takes the whole run with it: the process dies, every later
+    # check is lost, and the output shows no failure at all - which reads exactly
+    # like "nothing caught it". That is how a mutation which removed a guard from
+    # /api/llm first presented itself. With propagation off, the same bug becomes a
+    # 500 response and the check that cares reports a clean FAIL with the status.
+    app.config["PROPAGATE_EXCEPTIONS"] = False
     client = app.test_client()
 
     # Isolate the shared frame file so tests never touch a real capture.
@@ -626,6 +633,38 @@ def main() -> int:
         check("the refusal says how to fix it",
               "GROQ_API_KEY" in str(body.get("detail", "")), str(body)[:80])
 
+        # A placeholder is not a key. Both .env.example templates ship "none" and
+        # "default" because an empty value breaks the Android build - the Gradle
+        # plugin inlines it raw into BuildConfig.java - and the phone filters them
+        # in CompanionRepository.buildConfigKey(). The gateway has to filter them
+        # too: sent to Groq as a real Bearer token, a placeholder comes back 401
+        # and reaches the user as 502 llm_failed, blaming the network for a
+        # missing key. Treated as not configured, it gets the honest 503.
+        for placeholder in ("none", "default", "NONE"):
+            os.environ["GROQ_API_KEY"] = placeholder
+            r = client.post("/api/llm", json={"prompt": "what is ahead of me"})
+            body = r.get_json() or {}
+            check(f"the placeholder GROQ_API_KEY={placeholder!r} is treated as no key",
+                  r.status_code == 503 and body.get("error") == "no_groq_key",
+                  f"got {r.status_code} {str(body)[:60]}")
+            health = client.get("/health").get_json() or {}
+            check(f"/health does not report {placeholder!r} as a working proxy",
+                  health.get("groq_proxy_active") is False,
+                  str(health.get("groq_proxy_active")))
+        os.environ.pop("GROQ_API_KEY", None)
+
+        saved_gemini = os.environ.pop("GEMINI_API_KEY", None)
+        try:
+            os.environ["GEMINI_API_KEY"] = "none"
+            health = client.get("/health").get_json() or {}
+            check("/health does not report a placeholder Gemini key as active",
+                  health.get("gemini_active") is False,
+                  str(health.get("gemini_active")))
+        finally:
+            os.environ.pop("GEMINI_API_KEY", None)
+            if saved_gemini is not None:
+                os.environ["GEMINI_API_KEY"] = saved_gemini
+
         r = client.post("/api/llm", json={})
         check("a missing prompt is a 400", r.status_code == 400, f"got {r.status_code}")
 
@@ -652,6 +691,28 @@ def main() -> int:
               health.get("groq_proxy_active") is False, str(health.get("groq_proxy_active")))
         check("/health never prints the key itself",
               "GROQ_API_KEY" not in json.dumps(health))
+
+        # A key IS configured but the library is not installed - the state of a Pi
+        # set up without requirements.txt. This used to raise ModuleNotFoundError
+        # out of the route, which Flask renders as a 500 carrying a traceback, and
+        # no caller can tell that from a crash. `requests` is genuinely absent from
+        # this test environment, so this is the real code path, not a simulation.
+        os.environ["GROQ_API_KEY"] = "gsk_fake_key_for_test_only_0000000"
+        sys.modules.pop("requests", None)
+        r = client.post("/api/llm", json={"prompt": "what is ahead of me"})
+        body = r.get_json() or {}
+        check("a configured gateway missing requests says so instead of crashing",
+              r.status_code == 503
+              and body.get("error") == "gateway_missing_requests",
+              f"got {r.status_code} {str(body)[:60]}")
+        check("that refusal names the fix",
+              "requirements.txt" in str(body.get("detail", "")), str(body)[:80])
+        r = client.post("/api/transcribe", data=b"x" * 800)
+        check("the transcription route reports a missing requests the same way",
+              r.status_code == 503
+              and (r.get_json() or {}).get("error") == "gateway_missing_requests",
+              f"got {r.status_code}")
+        os.environ.pop("GROQ_API_KEY", None)
 
         # Now the configured path. `requests` is imported inside the route, so a
         # stand-in module in sys.modules is what it will actually pick up: this
@@ -885,6 +946,72 @@ def main() -> int:
                 value != "",
                 "an empty value becomes `= ;` in BuildConfig.java",
             )
+        # Two of the ten variables this file used to list advertised security the
+        # gateway does not have: BLINDSIGHT_API_TOKEN and BLINDSIGHT_CHAT_RATE_LIMIT.
+        # No route checked a token and nothing counted requests, so setting either
+        # changed nothing while looking like protection. A third,
+        # BLINDSIGHT_MODEL_PATH=default, was worse than inert - vision_ai uses the
+        # value as a literal path and silently disables detection when it is absent.
+        root_keys = {k for k, _ in entries}
+        check("no template promises authentication the gateway does not implement",
+              not root_keys & {"BLINDSIGHT_API_TOKEN", "BLINDSIGHT_CHAT_RATE_LIMIT"},
+              f"phantom security knobs: {sorted(root_keys)}")
+
+    # The gateway has its own template, because jarvis_voice.py loads
+    # edge_server/.env first and the root .env second, and because the root file is
+    # what the Gradle plugin inlines into BuildConfig.java.
+    gateway_env = EDGE_DIR / ".env.example"
+    check("the gateway template QUICKSTART tells you to copy actually exists",
+          gateway_env.is_file())
+    if gateway_env.is_file():
+        gateway_source = "\n".join(
+            p.read_text() for p in sorted(EDGE_DIR.glob("*.py")))
+        phantom = []
+        for line in gateway_env.read_text().splitlines():
+            text = line.strip()
+            if not text or text.startswith("#") or "=" not in text:
+                continue
+            key = text.partition("=")[0].strip()
+            # Read means the gateway looks the name up in its environment.
+            if not re.search(rf"""getenv\(\s*["']{re.escape(key)}["']"""
+                             rf"""|environ(?:\.get)?[\[(]\s*["']{re.escape(key)}["']""",
+                             gateway_source):
+                phantom.append(key)
+        check("every gateway variable in the template is read by the gateway",
+              not phantom, f"documented but never read: {phantom}")
+        # Active entries only. Both templates name the phantom knobs in prose to
+        # explain why they are gone, so a substring test would fail on the very
+        # comment that documents the fix - the same trap as a secret scanner
+        # reporting its own fixtures.
+        gateway_keys = set()
+        for line in gateway_env.read_text().splitlines():
+            text = line.strip()
+            if text and not text.startswith("#") and "=" in text:
+                gateway_keys.add(text.partition("=")[0].strip())
+        check("the gateway template does not resurrect the phantom security knobs",
+              not gateway_keys & {"BLINDSIGHT_API_TOKEN", "BLINDSIGHT_CHAT_RATE_LIMIT"},
+              f"phantom security knobs: {sorted(gateway_keys)}")
+
+    # .env is only read at all if python-dotenv is installed: jarvis_voice.py wraps
+    # the import in "except ImportError: pass", so a Pi built from requirements.txt
+    # without it loads no .env, starts with no key, and answers 503 no_groq_key
+    # while looking correctly installed and configured.
+    gateway_requirements = EDGE_DIR / "requirements.txt"
+    assert gateway_requirements.is_file(), "edge_server/requirements.txt is missing"
+    check("python-dotenv is a declared dependency, so .env is actually loaded",
+          "python-dotenv" in gateway_requirements.read_text())
+
+    # Any .env.example path a guide tells you to copy must exist. QUICKSTART.md
+    # sent you to edge_server/.env.example for years before that file was written.
+    for guide in ("QUICKSTART.md", "README.md"):
+        guide_path = REPO_ROOT / guide
+        if not guide_path.is_file():
+            continue
+        for mentioned in set(re.findall(r"[\w./-]*\.env\.example",
+                                        guide_path.read_text())):
+            check(f"{guide} points at a .env.example that exists",
+                  (REPO_ROOT / mentioned.strip("./")).is_file(),
+                  f"{mentioned} is not in the repository")
 
     repo_kt = (REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
                / "data" / "repository" / "CompanionRepository.kt")
@@ -1078,6 +1205,41 @@ def main() -> int:
           "github.ref == 'refs/heads/main' && (github.event_name == 'push' || "
           "github.event_name == 'workflow_dispatch')" in flat_workflow,
           "a branch or pull-request run must never publish an APK")
+
+    # ------------------------------------------------ claims the code must back
+    # The report described a gateway served over HTTPS with token-gated APIs, rate
+    # limiting, and a systemd service running gunicorn. None of that is in the
+    # repository: server.py calls app.run() with no ssl_context, no route reads
+    # BLINDSIGHT_API_TOKEN, nothing counts requests, and the unit's ExecStart is
+    # Flask's own development server. The claims were withdrawn.
+    #
+    # Each check is conditional rather than a frozen phrase ban, so implementing
+    # TLS or auth later does not fail the suite - only claiming them without them
+    # does. The phrases tested are ones that appear only in a positive claim:
+    # "no token-based access control" and "no rate limiting" are honest negations
+    # in the corrected text, so testing those words would fail on the sentence
+    # that tells the truth.
+    report_path = REPO_ROOT / "docs" / "PROJECT_REPORT.md"
+    unit_path = EDGE_DIR / "blindsight-voice.service"
+    for label, path in (("PROJECT_REPORT.md", report_path),
+                        ("blindsight-voice.service", unit_path)):
+        assert path.is_file(), f"{label} is missing - the claims checks cannot run"
+    report_text = report_path.read_text()
+    server_source = (EDGE_DIR / "server.py").read_text()
+    unit_text = unit_path.read_text()
+
+    check("the report claims TLS only if the gateway actually serves it",
+          "ssl_context" in server_source or "over HTTPS" not in report_text,
+          "server.py has no ssl_context, so nothing is served over HTTPS")
+    check("the report claims token-gated APIs only if a route checks a token",
+          "BLINDSIGHT_API_TOKEN" in server_source or "token-gated" not in report_text,
+          "no route reads BLINDSIGHT_API_TOKEN")
+    check("a gunicorn entry point is claimed only if the unit starts one",
+          "gunicorn" in unit_text or "systemd service with gunicorn" not in report_text,
+          "ExecStart runs python server.py, Flask's development server")
+    check("a certificate generator is claimed only if one exists",
+          "openssl" in server_source or "generates self-signed HTTPS" not in report_text,
+          "no TLS or certificate code exists in the tree")
 
     # ---------------------------------------------------------------- report
     failures = [r for r in RESULTS if not r[1].startswith("PASS")]

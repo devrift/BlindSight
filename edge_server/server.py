@@ -188,8 +188,12 @@ def health():
         "wake_words": wake_words,
         "hardware_mic": mic_name,
         "mic_available": jarvis_assistant.mic_available if jarvis_assistant else False,
-        "llm_brain": "Google Gemini 2.5 Flash Lite (Multimodal Vision + Voice)" if os.getenv("GEMINI_API_KEY") else "Local Intent Router / Ollama",
-        "gemini_active": bool(os.getenv("GEMINI_API_KEY")),
+        "llm_brain": "Google Gemini (Multimodal Vision + Voice)" if _configured_key("GEMINI_API_KEY") else "Local Intent Router / Ollama",
+        # A template placeholder is not an active key. bool(getenv(...)) reported
+        # gemini_active: true for the "none" that both .env.example files ship, so
+        # /health claimed a cloud brain the gateway could not use - the same shape
+        # as every other fallback that became a spoken fact.
+        "gemini_active": bool(_configured_key("GEMINI_API_KEY")),
         # The phone carries no model key any more, so whether this gateway can
         # answer on its behalf is something a caller needs to be able to see
         # rather than discover by getting a 503 mid-conversation.
@@ -403,8 +407,52 @@ GROQ_TIMEOUT_SECONDS = 12.0
 LLM_MODELS = ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
 
 
+# Placeholders, not keys. Both .env.example templates ship them because an empty
+# value breaks the Android build (the Gradle plugin inlines it raw into
+# BuildConfig.java), and the phone filters them in
+# CompanionRepository.buildConfigKey(). The gateway has to filter them too: a
+# placeholder sent as a real Bearer token comes back from Groq as a 401 and
+# reaches the user as 502 llm_failed, blaming the network for a missing key.
+# Treated as not configured, the same request gets the honest 503 no_groq_key.
+KEY_PLACEHOLDERS = ("", "none", "default")
+
+
+def _configured_key(name: str) -> str:
+    """Return the env value only if it is a real key, not a template placeholder."""
+    value = os.getenv(name, "").strip()
+    return "" if value.lower() in KEY_PLACEHOLDERS else value
+
+
 def _groq_key() -> str:
-    return os.getenv("GROQ_API_KEY", "").strip()
+    return _configured_key("GROQ_API_KEY")
+
+
+def _import_requests():
+    """Return the requests module, or None when the gateway does not have it.
+
+    Both proxy routes import requests only once there is something to send, so a
+    gateway with no key can still answer 503 on a machine where the library is
+    missing. The other half of that case was unhandled: a gateway that HAS a key
+    and is missing the library raised ModuleNotFoundError out of the route, which
+    Flask turns into a 500 whose body says nothing usable and which a caller
+    cannot distinguish from a crash. It is a missing dependency, so say that.
+    """
+    try:
+        import requests
+        return requests
+    except ImportError:
+        return None
+
+
+def _missing_requests_response():
+    return jsonify({
+        "error": "gateway_missing_requests",
+        "detail": (
+            "The gateway has a GROQ_API_KEY but the Python requests library is "
+            "not installed, so it cannot reach the model. On the Pi, run: "
+            "pip install -r edge_server/requirements.txt"
+        ),
+    }), 503
 
 
 @app.route("/api/llm", methods=["POST"])
@@ -455,7 +503,9 @@ def api_llm():
     # Imported this late on purpose. `requests` is a jarvis_voice dependency, not
     # a server.py one, and a gateway with no key configured must still be able to
     # answer 503 on a machine where it is not installed.
-    import requests
+    requests = _import_requests()
+    if requests is None:
+        return _missing_requests_response()
 
     models = [model] if model in LLM_MODELS else list(LLM_MODELS)
     last_error = "no reply"
@@ -517,7 +567,10 @@ def api_transcribe():
             "detail": "The gateway has no GROQ_API_KEY, so it cannot transcribe for you.",
         }), 503
 
-    import requests  # see /api/llm: only needed once there is something to send
+    # see /api/llm: only needed once there is something to send
+    requests = _import_requests()
+    if requests is None:
+        return _missing_requests_response()
 
     lang = str(request.args.get("lang", "")).strip()
     form = {"model": "whisper-large-v3-turbo", "response_format": "json"}
