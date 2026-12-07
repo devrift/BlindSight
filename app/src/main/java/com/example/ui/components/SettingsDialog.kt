@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +76,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -111,6 +116,8 @@ fun SettingsDialog(
     onTogglePhoneCameraFallback: () -> Unit = {},
     currentGatewayUrl: String = "",
     onGatewayUrlChange: (String) -> Unit = {},
+    gatewayTokenConfigured: Boolean = false,
+    onGatewayTokenChange: (String) -> Unit = {},
     onAutoScanGlasses: () -> Unit = {},
     discoveredDevices: List<NearbyDiscoveredDevice> = emptyList(),
     onSelectDiscoveredDevice: (NearbyDiscoveredDevice) -> Unit = {},
@@ -508,6 +515,134 @@ fun SettingsDialog(
                     fontSize = 12.sp,
                     color = textSecondary
                 )
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Pi gateway for AI answers",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = textPrimary
+                )
+                Text(
+                    text = "The gateway holds the model key, so the phone does not. Only fill in a token if the Pi has BLINDSIGHT_API_TOKEN set; then both must match.",
+                    fontSize = 11.sp,
+                    color = textSecondary.copy(alpha = 0.85f),
+                    lineHeight = 15.sp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+
+                var gatewayUrlInput by remember(currentGatewayUrl) {
+                    mutableStateOf(currentGatewayUrl)
+                }
+                OutlinedTextField(
+                    value = gatewayUrlInput,
+                    onValueChange = { gatewayUrlInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Gateway address") },
+                    placeholder = { Text("http://192.168.4.1:5000") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = textPrimary,
+                        unfocusedTextColor = textPrimary,
+                        focusedBorderColor = ElectricCobalt,
+                        unfocusedBorderColor = LiquidGlassBorder,
+                        focusedLabelColor = textSecondary,
+                        unfocusedLabelColor = textSecondary,
+                        cursorColor = ElectricCobalt
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+                var gatewayTokenInput by remember { mutableStateOf("") }
+                var showGatewayToken by remember { mutableStateOf(false) }
+                OutlinedTextField(
+                    value = gatewayTokenInput,
+                    onValueChange = { gatewayTokenInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = {
+                        Text(
+                            if (gatewayTokenConfigured) "Gateway token (a token is saved)"
+                            else "Gateway token (optional)"
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            if (gatewayTokenConfigured) "leave blank to keep the saved token"
+                            else "paste the token from edge_server/.env"
+                        )
+                    },
+                    // Masked by default: this is a credential, and the settings
+                    // screen is exactly where someone might be screen-sharing.
+                    // The show toggle exists so a blind user can verify what was
+                    // typed instead of having to trust bullets.
+                    visualTransformation = if (showGatewayToken) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = textPrimary,
+                        unfocusedTextColor = textPrimary,
+                        focusedBorderColor = ElectricCobalt,
+                        unfocusedBorderColor = LiquidGlassBorder,
+                        focusedLabelColor = textSecondary,
+                        unfocusedLabelColor = textSecondary,
+                        cursorColor = ElectricCobalt
+                    )
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showGatewayToken = !showGatewayToken }) {
+                        Text(
+                            text = if (showGatewayToken) "Hide token" else "Show token",
+                            color = VividCyan,
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (gatewayTokenConfigured) {
+                        TextButton(onClick = { onGatewayTokenChange("") }) {
+                            Text(
+                                text = "Clear saved token",
+                                color = textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        // Only the changed half is sent. setGatewayUrl rescans the
+                        // network and speaks, so calling it when nothing changed
+                        // would make saving a token trigger a pointless scan.
+                        if (gatewayUrlInput.trim().trimEnd('/') !=
+                            currentGatewayUrl.trim().trimEnd('/')
+                        ) {
+                            onGatewayUrlChange(gatewayUrlInput)
+                        }
+                        if (gatewayTokenInput.isNotBlank()) {
+                            onGatewayTokenChange(gatewayTokenInput)
+                            // Do not keep the secret in composition state after it
+                            // has been handed to the repository.
+                            gatewayTokenInput = ""
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ElectricCobalt.copy(alpha = 0.2f)
+                    ),
+                    border = BorderStroke(1.dp, LiquidGlassBorder),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = "Save gateway settings",
+                        color = textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(10.dp))
 

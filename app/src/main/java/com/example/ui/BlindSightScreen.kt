@@ -610,6 +610,8 @@ fun BlindSightScreen(
             onTogglePhoneCameraFallback = { viewModel.togglePhoneCameraFallback() },
             currentGatewayUrl = uiState.gatewayUrl,
             onGatewayUrlChange = { viewModel.setGatewayUrl(it) },
+            gatewayTokenConfigured = uiState.gatewayTokenConfigured,
+            onGatewayTokenChange = { viewModel.setGatewayToken(it) },
             onAutoScanGlasses = { viewModel.autoScanGlasses() },
             discoveredDevices = discoveredDevices,
             onSelectDiscoveredDevice = { viewModel.connectToDiscoveredDevice(it) },

@@ -798,10 +798,11 @@ real rather than intended.</p>
   implied protection that did not exist. CI now fails if a documented variable is not read, and fails if either of
   these is listed while unenforced or enforced while undocumented.
   <br /><br />
-  <strong>Read this before enabling the token.</strong> The web app can send one — save it in the edge camera modal
-  beside the address. The Android app has the code to send one but no settings field to put it in, so with a token
-  set the phone stops reaching the protected routes and falls back to its offline answers. Do not enable it on an
-  install that depends on the phone. And a token is not encryption: it still travels in clear text over the LAN.
+  <strong>Turning the token on is now possible from the phone.</strong> Save the same value in the Android app under
+  Settings → BlindSight Hardware → Gateway token, and in the web app's edge camera modal beside the address. The
+  field is masked and blank keeps the saved token; only the web app stores it in <code>localStorage</code>, and
+  neither client puts it in a build variable. A client without the token gets 401 and says so.
+  A token is not encryption: it still travels in clear text over the LAN.
 </div>
 <div class="warn">
   <strong>Two consequences that come from browser rules, not from our code.</strong> A phone browser exposes microphone
