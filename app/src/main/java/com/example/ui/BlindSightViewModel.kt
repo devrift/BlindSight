@@ -82,6 +82,13 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     private var speechRecognizerHelper: SpeechRecognizerHelper? = null
     private var directAudioRecorder: com.example.service.DirectAudioRecorder? = null
 
+    /** True only while the DirectAudioRecorder + transcription path owns the mic. */
+    private var isDirectCommandCapture = false
+    private var directStartPending = false
+    private var directCaptureGeneration = 0
+    private var isCommandFinishPending = false
+    private var systemCommandGeneration = 0
+
     val facts: StateFlow<List<MemoryFact>> = repository.facts
     val history: StateFlow<List<ChatMessage>> = repository.history
     val telemetry: StateFlow<ReflexTelemetry> = repository.telemetry
@@ -191,13 +198,33 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                 onSpeechResult(text)
             },
             onError = { err ->
-                if (_uiState.value.appState == AppState.COMMAND_LISTENING && directAudioRecorder?.recording != true) {
+                val directIsActive = isDirectCommandCapture && directAudioRecorder?.recording == true
+                val systemCommandFailed = _uiState.value.appState == AppState.COMMAND_LISTENING &&
+                    !isDirectCommandCapture && !directIsActive
+                val permissionFailed = err.contains("permission", ignoreCase = true)
+                if (isCommandFinishPending) {
+                    isCommandFinishPending = false
+                    isUserCommandActive = false
+                    _uiState.value = _uiState.value.copy(
+                        appState = AppState.IDLE,
+                        statusText = err
+                    )
+                    resumeWakeWordAfterCommand()
+                } else if (systemCommandFailed && !permissionFailed) {
+                    // The platform recognizer can be present yet unusable
+                    // (missing service, network-only recognizer offline, audio
+                    // client error). Retry through the recorder/gateway path
+                    // instead of leaving the user speaking into a dead mic.
+                    startDirectCommandCapture()
+                } else if (systemCommandFailed) {
                     _uiState.value = _uiState.value.copy(
                         appState = AppState.IDLE,
                         statusText = err
                     )
                 }
-                if (err.contains("permission", ignoreCase = true) || err.contains("Audio recording", ignoreCase = true)) {
+                if (permissionFailed || err.contains("audio", ignoreCase = true) ||
+                    err.contains("microphone", ignoreCase = true)
+                ) {
                     ttsHelper?.playEarcon(TtsHelper.EarconType.ERROR)
                 }
             },
@@ -222,8 +249,9 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun onMicrophonePermissionGranted() {
+        // onPermissionGranted starts exactly once. Calling startListening here as
+        // well reset the same recognizer twice in one frame.
         speechRecognizerHelper?.onPermissionGranted(_uiState.value.language.code)
-        speechRecognizerHelper?.startListening(_uiState.value.language.code, forceRestart = true)
     }
 
     fun getGeminiApiKey(): String = repository.getGeminiApiKey()
@@ -473,7 +501,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     fun resumeWakeWordListening() {
         if (hasMicrophonePermission()) {
             if (_uiState.value.appState == AppState.IDLE || _uiState.value.appState == AppState.STANDBY_PAUSED) {
-                speechRecognizerHelper?.startListening(_uiState.value.language.code, forceRestart = true)
+                speechRecognizerHelper?.resumeListening(_uiState.value.language.code)
             }
         }
     }
@@ -527,8 +555,15 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         if (currentState == AppState.COMMAND_LISTENING) {
-            // User tapped again to finish speaking
-            finishListeningAndProcess()
+            if (isDirectCommandCapture) {
+                // User tapped again to finish the cloud-transcription capture.
+                finishListeningAndProcess()
+            } else {
+                // Ask the recognizer to finalize what the user just said.
+                // Keep COMMAND_LISTENING until onResults arrives so the words
+                // are processed; pausing here would throw them away.
+                beginCommandFinish()
+            }
             return
         }
 
@@ -541,20 +576,135 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         isUserCommandActive = true
+        if (speechRecognizerHelper?.isAvailable() == true) {
+            startSystemCommandCapture()
+        } else {
+            startDirectCommandCapture()
+        }
+    }
+
+    /**
+     * Preferred command path: Android's speech recognizer needs no provider key
+     * and can answer even when the gateway is offline. The wake-word listener
+     * already owns this recognizer, so this avoids a microphone handoff.
+     */
+    private fun startSystemCommandCapture() {
+        isDirectCommandCapture = false
+        isCommandFinishPending = false
+        _uiState.value = _uiState.value.copy(
+            appState = AppState.COMMAND_LISTENING,
+            statusText = "Listening… Speak your question to BlindSight."
+        )
+        // The always-on wake-word recognizer is usually already listening.
+        // Reuse that active session instead of cancelling/restarting it.
+        speechRecognizerHelper?.startListening(_uiState.value.language.code, forceRestart = false)
+        armSystemCommandTimeout()
+    }
+
+    /**
+     * The platform recognizer can time out without ever producing an error the
+     * UI sees (it simply reports no-match and continuous mode re-arms). Without
+     * this deadline, a tap that captured no speech leaves COMMAND_LISTENING on
+     * screen forever while the recognizer keeps cycling the microphone.
+     */
+    private fun armSystemCommandTimeout() {
+        val generation = ++systemCommandGeneration
+        viewModelScope.launch {
+            delay(15000L)
+            if (generation != systemCommandGeneration) return@launch
+            if (_uiState.value.appState != AppState.COMMAND_LISTENING ||
+                isDirectCommandCapture
+            ) return@launch
+            isUserCommandActive = false
+            isCommandFinishPending = false
+            _uiState.value = _uiState.value.copy(
+                appState = AppState.IDLE,
+                statusText = "I didn't hear anything. Tap to speak or say 'Hey BlindSight'."
+            )
+            resumeWakeWordAfterCommand()
+        }
+    }
+
+    private fun cancelSystemCommandTimeout() {
+        systemCommandGeneration++
+    }
+
+    /** Return to always-on wake-word listening after a command attempt. */
+    private fun resumeWakeWordAfterCommand() {
+        val language = _uiState.value.language.code
+        val generation = systemCommandGeneration
+        speechRecognizerHelper?.pauseListening {
+            // A new tap may have started another command while the recognizer
+            // was releasing. Only resume wake-word mode if nothing superseded us.
+            if (generation == systemCommandGeneration &&
+                _uiState.value.appState == AppState.IDLE
+            ) {
+                speechRecognizerHelper?.resumeListening(language)
+            }
+        }
+    }
+
+    /**
+     * Fallback for devices without a system recognition service. The WAV goes
+     * to the gateway's /api/transcribe (or a user-supplied direct key).
+     */
+    private fun startDirectCommandCapture() {
+        cancelSystemCommandTimeout()
+        isDirectCommandCapture = true
+        isCommandFinishPending = false
+        directStartPending = true
+        val generation = ++directCaptureGeneration
         ttsHelper?.playEarcon(TtsHelper.EarconType.LISTEN)
         _uiState.value = _uiState.value.copy(
             appState = AppState.COMMAND_LISTENING,
             statusText = "Listening… Speak your question to BlindSight."
         )
+        val helper = speechRecognizerHelper
+        if (helper == null) {
+            beginDirectRecording(generation)
+        } else {
+            helper.pauseListening { beginDirectRecording(generation) }
+        }
+    }
 
-        // Pause on-device SpeechRecognizer so DirectAudioRecorder gets clean, exclusive mic access
-        speechRecognizerHelper?.pauseListening()
-
-        // 100% In-App recording directly to Groq Whisper
+    private fun beginDirectRecording(generation: Int) {
+        // A second tap may have cancelled this capture while the recognizer
+        // was still releasing the microphone. Do not open AudioRecord for the
+        // stale request.
+        if (generation != directCaptureGeneration ||
+            !isDirectCommandCapture ||
+            _uiState.value.appState != AppState.COMMAND_LISTENING
+        ) return
+        directStartPending = false
         val started = directAudioRecorder?.startRecording() ?: false
         if (!started) {
-            val langTag = _uiState.value.language.code
-            speechRecognizerHelper?.resumeListening(langTag)
+            isDirectCommandCapture = false
+            _uiState.value = _uiState.value.copy(
+                appState = AppState.IDLE,
+                statusText = "The microphone could not start. Tap to try again."
+            )
+            speechRecognizerHelper?.resumeListening(_uiState.value.language.code)
+        }
+    }
+
+    private fun beginCommandFinish() {
+        cancelSystemCommandTimeout()
+        isCommandFinishPending = true
+        _uiState.value = _uiState.value.copy(
+            statusText = "Processing your words…"
+        )
+        speechRecognizerHelper?.finishListening()
+        viewModelScope.launch {
+            delay(4000L)
+            if (isCommandFinishPending && _uiState.value.appState == AppState.COMMAND_LISTENING) {
+                isCommandFinishPending = false
+                isUserCommandActive = false
+                _uiState.value = _uiState.value.copy(
+                    appState = AppState.IDLE,
+                    statusText = "I didn't hear anything. Tap to speak or say 'Hey BlindSight'."
+                )
+                resumeWakeWordAfterCommand()
+            }
         }
     }
 
@@ -602,6 +752,24 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     fun finishListeningAndProcess() {
         if (_uiState.value.appState != AppState.COMMAND_LISTENING) return
 
+        cancelSystemCommandTimeout()
+        directCaptureGeneration++
+        directStartPending = false
+        isCommandFinishPending = false
+
+        if (isDirectCommandCapture && directAudioRecorder?.recording != true) {
+            // The user tapped again before the recognizer handoff completed.
+            // There is no audio to send; just return to standby cleanly.
+            isDirectCommandCapture = false
+            isUserCommandActive = false
+            _uiState.value = _uiState.value.copy(
+                appState = AppState.IDLE,
+                statusText = "Listening stopped. Tap to speak again."
+            )
+            speechRecognizerHelper?.resumeListening(_uiState.value.language.code)
+            return
+        }
+
         val wavBytes = directAudioRecorder?.stopRecording() ?: ByteArray(0)
         hapticHelper.vibrateConfirm()
         ttsHelper?.playEarcon(TtsHelper.EarconType.OK)
@@ -613,30 +781,50 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
 
         viewModelScope.launch {
             var recognizedText = ""
+            var transcription: com.example.data.repository.CompanionRepository.SpeechTranscriptionResult? = null
 
-            // 1. Primary: Groq Whisper Turbo (Language auto-detected by Whisper)
+            // 1. Send the recorded command to direct Groq when a user key is
+            // configured, and to the gateway's /api/transcribe otherwise. The
+            // gateway supplies the provider key for a keyless phone.
             if (wavBytes.isNotEmpty() && wavBytes.size > 800) {
-                val whisperResult = repository.transcribeGroqWhisper(wavBytes, _uiState.value.language)
-                if (!whisperResult.isNullOrBlank()) {
-                    recognizedText = whisperResult.trim()
+                val result = repository.transcribeSpeech(wavBytes, _uiState.value.language)
+                transcription = result
+                if (!result.text.isNullOrBlank()) {
+                    recognizedText = result.text.trim()
                 }
             }
 
-            // 2. If nothing recognized from audio
+            // 2. If nothing recognized, distinguish no audio from a service
+            // failure. Saying "I didn't hear anything" for an HTTP/key/gateway
+            // failure sends the user to repeat a question nobody could process.
             if (recognizedText.isBlank()) {
-                val noAudioMsg = if (_uiState.value.language == SupportedLanguage.HINDI) {
-                    "मुझे कोई आवाज़ सुनाई नहीं दी। कृपया फिर से बोलें।"
+                val capturedAudio = wavBytes.size > 800
+                val serviceFailed = capturedAudio && transcription?.serviceSucceeded != true
+                val message = if (!serviceFailed) {
+                    if (_uiState.value.language == SupportedLanguage.HINDI) {
+                        "मुझे कोई आवाज़ सुनाई नहीं दी। कृपया फिर से बोलें।"
+                    } else {
+                        "I didn't hear anything. Tap to speak or say 'Hey BlindSight'."
+                    }
                 } else {
-                    "I didn't hear anything. Tap to speak or say 'Hey BlindSight'."
+                    if (_uiState.value.language == SupportedLanguage.HINDI) {
+                        "आपकी आवाज़ रिकॉर्ड हुई, लेकिन उसे टेक्स्ट में बदलने की सेवा उपलब्ध नहीं है। इंटरनेट या BlindSight गेटवे जाँचें।"
+                    } else {
+                        "I recorded your voice, but speech-to-text is unavailable. Check your internet connection or BlindSight gateway."
+                    }
                 }
+                isDirectCommandCapture = false
+                isUserCommandActive = false
                 _uiState.value = _uiState.value.copy(
                     appState = AppState.IDLE,
-                    statusText = noAudioMsg
+                    statusText = message
                 )
                 speechRecognizerHelper?.resumeListening(_uiState.value.language.code)
                 return@launch
             }
 
+            isDirectCommandCapture = false
+            isUserCommandActive = false
             _uiState.value = _uiState.value.copy(
                 heardText = recognizedText,
                 statusText = "Processing: \"$recognizedText\""
@@ -649,6 +837,8 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     fun onSpeechResult(spokenText: String) {
         val trimmed = spokenText.trim()
         if (trimmed.isEmpty()) return
+        cancelSystemCommandTimeout()
+        isCommandFinishPending = false
 
         // 1. STANDBY_PAUSED State Gate: Strictly listen for resume wake intents while paused
         if (_uiState.value.isStandbyPaused || _uiState.value.appState == AppState.STANDBY_PAUSED) {
@@ -681,15 +871,20 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         if (isWakeTriggered && cleanPrompt.isEmpty()) {
             isUserCommandActive = true
             hapticHelper.vibrateConfirm()
-            ttsHelper?.playEarcon(TtsHelper.EarconType.WAKE)
-            _uiState.value = _uiState.value.copy(
-                appState = AppState.COMMAND_LISTENING,
-                statusText = "I'm listening… Go ahead, say your question."
-            )
-            // Pause on-device recognizer so DirectAudioRecorder gets clean mic access
-            speechRecognizerHelper?.pauseListening()
-            // Automatically begin audio recording with silence auto-detection!
-            directAudioRecorder?.startRecording()
+            if (speechRecognizerHelper?.isAvailable() == true) {
+                // The current onResults callback will re-arm the recognizer.
+                // Keep the same mic client instead of stopping it and opening
+                // AudioRecord for the follow-up question.
+                isDirectCommandCapture = false
+                _uiState.value = _uiState.value.copy(
+                    appState = AppState.COMMAND_LISTENING,
+                    statusText = "I'm listening… Go ahead, say your question."
+                )
+                armSystemCommandTimeout()
+            } else {
+                ttsHelper?.playEarcon(TtsHelper.EarconType.WAKE)
+                startDirectCommandCapture()
+            }
             return
         }
 
@@ -850,7 +1045,14 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         if (currentState == AppState.COMMAND_LISTENING) {
-            finishListeningAndProcess()
+            if (isDirectCommandCapture) {
+                finishListeningAndProcess()
+            } else {
+                // The system recognizer returns the result asynchronously.
+                // Let it finalize the utterance instead of pausing and
+                // discarding the user's words.
+                beginCommandFinish()
+            }
             return
         }
         if (currentState == AppState.THINKING) {
@@ -1422,7 +1624,12 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             appState = AppState.SPEAKING,
             statusText = text
         )
-        // Hard mute mic inputs the millisecond speech begins
+        // Hard mute mic inputs the millisecond speech begins. Invalidate any
+        // pending recorder handoff so it cannot open the mic during TTS.
+        cancelSystemCommandTimeout()
+        directCaptureGeneration++
+        directStartPending = false
+        isDirectCommandCapture = false
         speechRecognizerHelper?.pauseListening()
         directAudioRecorder?.stopRecording()
 
@@ -1460,6 +1667,8 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     override fun onCleared() {
         super.onCleared()
         autoSweepJob?.cancel()
+        directCaptureGeneration++
+        directAudioRecorder?.stopRecording()
         ttsHelper?.shutdown()
         speechRecognizerHelper?.destroy()
     }

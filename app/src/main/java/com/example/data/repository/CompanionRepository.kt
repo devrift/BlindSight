@@ -134,6 +134,19 @@ class CompanionRepository(private val context: Context) {
     // APK contains no credential to extract. Without a reachable gateway, and
     // without a key the user typed into settings, these calls return null and
     // the caller falls back to the offline answers it already had.
+    /**
+     * Attach the optional gateway token only to a URL on the configured
+     * gateway. This one choke point is used by both JSON and audio posts, so a
+     * future caller cannot accidentally send the token to a provider or a
+     * scanned LAN camera.
+     */
+    private fun attachGatewayAuthorization(conn: HttpURLConnection) {
+        val gatewayToken = getGatewayToken()
+        if (gatewayToken.isNotEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer $gatewayToken")
+        }
+    }
+
     private fun postToGateway(path: String, body: String, readTimeoutMs: Int): String? {
         val base = getGatewayUrl().trimEnd('/')
         if (base.isBlank()) return null
@@ -150,10 +163,7 @@ class CompanionRepository(private val context: Context) {
             // party, and fetchLatestHardwareFrame scans arbitrary LAN hosts such as
             // 192.168.4.2/capture, which would hand it to whoever answers. This is the
             // one function whose base URL is the configured gateway.
-            val gatewayToken = getGatewayToken()
-            if (gatewayToken.isNotEmpty()) {
-                conn.setRequestProperty("Authorization", "Bearer $gatewayToken")
-            }
+            attachGatewayAuthorization(conn)
             conn.connectTimeout = 4000
             conn.readTimeout = readTimeoutMs
             conn.doOutput = true
@@ -1068,69 +1078,151 @@ class CompanionRepository(private val context: Context) {
         return@withContext null
     }
 
-    // --- Groq Whisper Speech-To-Text API ---
+    // --- Speech-To-Text ---
+    /**
+     * Result of a transcription attempt.
+     *
+     * A blank transcript has two very different causes: the service answered
+     * successfully and heard no words, or no service could be reached at all.
+     * The UI must not tell a blind user "I didn't hear anything" when the
+     * phone actually recorded them but the network/gateway failed.
+     */
+    data class SpeechTranscriptionResult(
+        val text: String? = null,
+        val serviceSucceeded: Boolean = false,
+        val attempted: Boolean = false,
+        val source: String? = null,
+        val error: String? = null
+    )
+
+    private fun whisperLanguageCode(lang: SupportedLanguage): String = when (lang) {
+        SupportedLanguage.HINDI -> "hi"
+        SupportedLanguage.PUNJABI -> "pa"
+        SupportedLanguage.BENGALI -> "bn"
+        SupportedLanguage.ENGLISH -> "en"
+    }
+
+    private fun cleanTranscript(raw: String): String {
+        val text = raw.trim()
+        val low = text.lowercase()
+        return if (low in listOf("thank you.", "thank you", "silence", "(silence)", "you", "none")) {
+            ""
+        } else {
+            text
+        }
+    }
+
+    /**
+     * Compatibility wrapper for callers that only want the words.
+     *
+     * There is deliberately no early return for a missing Groq key any more:
+     * that skipped the gateway, which owns the credential for a phone that has
+     * none. Callers that need to distinguish silence from a service outage
+     * should use [transcribeSpeech] instead.
+     */
     suspend fun transcribeGroqWhisper(
         wavBytes: ByteArray,
         lang: SupportedLanguage = SupportedLanguage.ENGLISH
-    ): String? = withContext(Dispatchers.IO) {
-        val apiKey = getGroqApiKey()
-        if (apiKey.isBlank() || wavBytes.size < 400) return@withContext null
+    ): String? = transcribeSpeech(wavBytes, lang).text?.takeIf { it.isNotBlank() }
 
-        try {
+    /**
+     * Transcribe a recorded command, preferring a user-supplied Groq key and
+     * otherwise using the gateway's keyless-phone endpoint.
+     *
+     * The gateway route is `/api/transcribe`; it accepts raw WAV bytes and a
+     * language tag and keeps the provider key on the Pi. This function never
+     * sends the gateway bearer token to api.groq.com, nor a provider key to
+     * the gateway.
+     */
+    suspend fun transcribeSpeech(
+        wavBytes: ByteArray,
+        lang: SupportedLanguage = SupportedLanguage.ENGLISH
+    ): SpeechTranscriptionResult = withContext(Dispatchers.IO) {
+        if (wavBytes.size < 400) {
+            return@withContext SpeechTranscriptionResult(
+                text = "",
+                error = "audio_too_short"
+            )
+        }
+
+        val apiKey = getGroqApiKey()
+        if (apiKey.isNotBlank()) {
+            val direct = transcribeWithGroqDirect(wavBytes, lang, apiKey)
+            if (direct.serviceSucceeded) {
+                return@withContext direct
+            }
+            Log.w(
+                "CompanionRepository",
+                "Direct Groq transcription failed (${direct.error}); trying gateway"
+            )
+            val gateway = transcribeWithGateway(wavBytes, lang)
+            return@withContext if (gateway.serviceSucceeded) {
+                gateway
+            } else {
+                direct.copy(
+                    attempted = true,
+                    error = gateway.error ?: direct.error,
+                    source = gateway.source ?: direct.source
+                )
+            }
+        }
+
+        // The normal phone path: no provider credential is stored on device.
+        transcribeWithGateway(wavBytes, lang)
+    }
+
+    private fun transcribeWithGroqDirect(
+        wavBytes: ByteArray,
+        lang: SupportedLanguage,
+        apiKey: String
+    ): SpeechTranscriptionResult {
+        var conn: HttpURLConnection? = null
+        return try {
             val boundary = "----BlindSightBoundary" + System.currentTimeMillis()
             val lineEnd = "\r\n"
             val twoHyphens = "--"
+            val languageCode = whisperLanguageCode(lang)
+            val whisperPrompt = when (lang) {
+                SupportedLanguage.HINDI -> "ब्लाइंडसाइट वॉइस कमांड, रास्ता, समय, सहायता"
+                SupportedLanguage.PUNJABI -> "ਬਲਾਇੰਡਸਾਈਟ ਆਵਾਜ਼ ਕਮਾਂਡ"
+                SupportedLanguage.BENGALI -> "ব্লাইন্ডসাইট ভয়েস কমান্ড"
+                SupportedLanguage.ENGLISH -> "BlindSight voice command, navigation, call, alarm, timer, app"
+            }
 
             val url = URL("https://api.groq.com/openai/v1/audio/transcriptions")
-            val conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.setRequestProperty("Authorization", "Bearer $apiKey")
-            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-            conn.connectTimeout = 5000
-            conn.readTimeout = 10000
-            conn.doOutput = true
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Authorization", "Bearer $apiKey")
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                setRequestProperty("Accept", "application/json")
+                connectTimeout = 5000
+                readTimeout = 12000
+                doOutput = true
+            }
 
             conn.outputStream.use { os ->
                 val writer = java.io.PrintWriter(java.io.OutputStreamWriter(os, "UTF-8"), true)
 
-                // Part 1: model
                 writer.append(twoHyphens).append(boundary).append(lineEnd)
                 writer.append("Content-Disposition: form-data; name=\"model\"").append(lineEnd).append(lineEnd)
                 writer.append("whisper-large-v3-turbo").append(lineEnd)
 
-                // Part 2: strict language pinning so Whisper NEVER hallucinates foreign languages
-                val langCode = when (lang) {
-                    SupportedLanguage.HINDI -> "hi"
-                    SupportedLanguage.PUNJABI -> "pa"
-                    SupportedLanguage.BENGALI -> "bn"
-                    SupportedLanguage.ENGLISH -> "en"
-                }
                 writer.append(twoHyphens).append(boundary).append(lineEnd)
                 writer.append("Content-Disposition: form-data; name=\"language\"").append(lineEnd).append(lineEnd)
-                writer.append(langCode).append(lineEnd)
+                writer.append(languageCode).append(lineEnd)
 
-                // Part 3: prompt guidance to prevent hallucinating on quiet / whispered speech
                 writer.append(twoHyphens).append(boundary).append(lineEnd)
                 writer.append("Content-Disposition: form-data; name=\"prompt\"").append(lineEnd).append(lineEnd)
-                val whisperPrompt = when (lang) {
-                    SupportedLanguage.HINDI -> "ब्लाइंडसाइट वॉइस कमांड, रास्ता, समय, सहायता"
-                    SupportedLanguage.PUNJABI -> "ਬਲਾਇੰਡਸਾਈਟ ਆਵਾਜ਼ ਕਮਾਂਡ"
-                    SupportedLanguage.BENGALI -> "ব্লাইন্ডসাইট ভয়েস কমান্ড"
-                    SupportedLanguage.ENGLISH -> "BlindSight voice command, navigation, call, alarm, timer, app"
-                }
                 writer.append(whisperPrompt).append(lineEnd)
 
-                // Part 4: response_format
                 writer.append(twoHyphens).append(boundary).append(lineEnd)
                 writer.append("Content-Disposition: form-data; name=\"response_format\"").append(lineEnd).append(lineEnd)
                 writer.append("json").append(lineEnd)
 
-                // Part 5: temperature (0.0 = greedy deterministic decoding, eliminates foreign language drift)
                 writer.append(twoHyphens).append(boundary).append(lineEnd)
                 writer.append("Content-Disposition: form-data; name=\"temperature\"").append(lineEnd).append(lineEnd)
                 writer.append("0.0").append(lineEnd)
 
-                // Part 4: file
                 writer.append(twoHyphens).append(boundary).append(lineEnd)
                 writer.append("Content-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"").append(lineEnd)
                 writer.append("Content-Type: audio/wav").append(lineEnd).append(lineEnd)
@@ -1146,20 +1238,104 @@ class CompanionRepository(private val context: Context) {
 
             if (conn.responseCode == 200) {
                 val resText = conn.inputStream.bufferedReader().use { it.readText() }
-                val resJson = JSONObject(resText)
-                val text = resJson.optString("text")?.trim() ?: ""
-                val low = text.lowercase()
-                if (text.isNotBlank() && low !in listOf("thank you.", "thank you", "silence", "(silence)", "you", "none")) {
-                    return@withContext text
-                }
+                val raw = JSONObject(resText).optString("text", "")
+                SpeechTranscriptionResult(
+                    text = cleanTranscript(raw),
+                    serviceSucceeded = true,
+                    attempted = true,
+                    source = "groq"
+                )
             } else {
-                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
-                Log.w("CompanionRepository", "Groq whisper HTTP ${conn.responseCode}: $err")
+                val status = conn.responseCode
+                Log.w("CompanionRepository", "Groq whisper HTTP $status")
+                SpeechTranscriptionResult(
+                    attempted = true,
+                    source = "groq",
+                    error = when (status) {
+                        401, 403 -> "provider_auth_failed"
+                        429 -> "provider_rate_limited"
+                        else -> "provider_http_$status"
+                    }
+                )
             }
         } catch (e: Exception) {
             Log.e("CompanionRepository", "Groq Whisper STT failed: ${e.message}", e)
+            SpeechTranscriptionResult(
+                attempted = true,
+                source = "groq",
+                error = "provider_unreachable"
+            )
+        } finally {
+            conn?.disconnect()
         }
-        return@withContext null
+    }
+
+    private fun transcribeWithGateway(
+        wavBytes: ByteArray,
+        lang: SupportedLanguage
+    ): SpeechTranscriptionResult {
+        val base = getGatewayUrl().trimEnd('/')
+        if (base.isBlank()) {
+            return SpeechTranscriptionResult(error = "gateway_not_configured")
+        }
+        if (wavBytes.size > 12 * 1024 * 1024) {
+            return SpeechTranscriptionResult(error = "audio_too_large")
+        }
+
+        var conn: HttpURLConnection? = null
+        return try {
+            val languageTag = java.net.URLEncoder.encode(lang.bcp47, "UTF-8")
+            val url = URL("$base/api/transcribe?lang=$languageTag")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "audio/wav")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "BlindSight-Android/1.7")
+                // This token belongs only to the configured gateway. Direct
+                // provider calls use their own separate Authorization header.
+                attachGatewayAuthorization(this)
+                connectTimeout = 4000
+                readTimeout = 15000
+                doOutput = true
+                setFixedLengthStreamingMode(wavBytes.size)
+            }
+            conn.outputStream.use { it.write(wavBytes) }
+
+            when (val status = conn.responseCode) {
+                200 -> {
+                    val resText = conn.inputStream.bufferedReader().use { it.readText() }
+                    val raw = JSONObject(resText).optString("text", "")
+                    SpeechTranscriptionResult(
+                        text = cleanTranscript(raw),
+                        serviceSucceeded = true,
+                        attempted = true,
+                        source = "gateway"
+                    )
+                }
+                else -> {
+                    Log.w("CompanionRepository", "Gateway /api/transcribe HTTP $status")
+                    SpeechTranscriptionResult(
+                        attempted = true,
+                        source = "gateway",
+                        error = when (status) {
+                            401, 403 -> "gateway_auth_required"
+                            413 -> "audio_too_large"
+                            503 -> "gateway_transcription_unavailable"
+                            else -> "gateway_http_$status"
+                        }
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("CompanionRepository", "Gateway /api/transcribe unreachable: ${e.message}")
+            SpeechTranscriptionResult(
+                attempted = true,
+                source = "gateway",
+                error = "gateway_unreachable"
+            )
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     // --- Google Gemini Multimodal Vision API ---

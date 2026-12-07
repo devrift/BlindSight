@@ -23,13 +23,22 @@ class SpeechRecognizerHelper(
     private val tag = "SpeechRecognizerHelper"
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListening = false
-    private var isPaused = false
+    private var recognitionSessionActive = false
+    private var stopInProgress = false
+    private var awaitingFinalResult = false
+    @Volatile private var isPaused = false
     var isContinuousMode = true
     private var currentLanguageCode = "en-US"
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var clientErrorCount = 0
     private val maxClientRetries = 3
+    private var transientErrorCount = 0
+    private var restartRunnable: Runnable? = null
+    private var restartGeneration = 0
+    private var sessionGeneration = 0
+    private val pauseCallbacks = mutableListOf<() -> Unit>()
+    private var pauseTimeoutRunnable: Runnable? = null
 
     init {
         initRecognizer()
@@ -58,7 +67,7 @@ class SpeechRecognizerHelper(
 
             try {
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
-                    setRecognitionListener(createListener())
+                    setRecognitionListener(createListener(sessionGeneration))
                 }
                 Log.d(tag, "In-app SpeechRecognizer created successfully.")
             } catch (e: Exception) {
@@ -78,24 +87,82 @@ class SpeechRecognizerHelper(
         try {
             speechRecognizer?.destroy()
         } catch (_: Exception) {}
+        sessionGeneration++
         speechRecognizer = null
         isListening = false
+        recognitionSessionActive = false
+        stopInProgress = false
+        awaitingFinalResult = false
     }
 
     /**
-     * Suppresses default Google Assistant beep/chime sound effects during speech recognition.
+     * One pending restart, at most. Speech recognizers can emit no-match, end,
+     * and error callbacks close together; scheduling a fresh start from each one
+     * made the microphone visibly and audibly oscillate.
      */
-    private fun suppressSystemSoundsTemporarily(durationMs: Long = 320L) {
-        try {
-            audioManager?.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
-            audioManager?.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
-            mainHandler.postDelayed({
+    private fun cancelScheduledRestart() {
+        restartGeneration++
+        restartRunnable?.let { mainHandler.removeCallbacks(it) }
+        restartRunnable = null
+    }
+
+    private fun clearPauseTimeout() {
+        pauseTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        pauseTimeoutRunnable = null
+    }
+
+    /**
+     * Runs callbacks only after the recognition session has ended (or a hard
+     * timeout has destroyed it). Opening AudioRecord while the recognizer still
+     * owns the microphone produces exactly the oscillation users hear.
+     */
+    private fun completePendingPauses() {
+        if (pauseCallbacks.isEmpty()) {
+            clearPauseTimeout()
+            return
+        }
+        clearPauseTimeout()
+        val callbacks = pauseCallbacks.toList()
+        pauseCallbacks.clear()
+        mainHandler.postDelayed({
+            for (callback in callbacks) {
                 try {
-                    audioManager?.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
-                    audioManager?.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
-                } catch (_: Exception) {}
-            }, durationMs)
-        } catch (_: Exception) {}
+                    callback()
+                } catch (e: Exception) {
+                    Log.w(tag, "Pause callback failed: ${e.message}")
+                }
+            }
+        }, 75L)
+    }
+
+    private fun armPauseTimeout() {
+        if (pauseCallbacks.isEmpty()) return
+        clearPauseTimeout()
+        val timeout = Runnable {
+            pauseTimeoutRunnable = null
+            Log.w(tag, "Recognizer did not finish stopping in time; releasing it.")
+            destroyRecognizerInternal()
+            completePendingPauses()
+        }
+        pauseTimeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, 1200L)
+    }
+
+    private fun scheduleRestart(delayMs: Long) {
+        if (!isContinuousMode || isPaused || !hasAudioPermission()) return
+        if (isListening || restartRunnable != null) return
+
+        val generation = restartGeneration
+        val task = Runnable {
+            restartRunnable = null
+            if (generation != restartGeneration) return@Runnable
+            if (!isContinuousMode || isPaused || isListening || !hasAudioPermission()) {
+                return@Runnable
+            }
+            startListening(currentLanguageCode, forceRestart = false)
+        }
+        restartRunnable = task
+        mainHandler.postDelayed(task, delayMs.coerceAtLeast(250L))
     }
 
     /**
@@ -190,93 +257,113 @@ class SpeechRecognizerHelper(
         }
     }
 
-    private fun createListener(): RecognitionListener {
+    private fun createListener(generation: Int): RecognitionListener {
+        fun isCurrentSession(): Boolean = generation == sessionGeneration
         return object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                if (!isCurrentSession()) return
+                if (isPaused) {
+                    try { speechRecognizer?.cancel() } catch (_: Exception) {}
+                    return
+                }
                 isListening = true
                 clientErrorCount = 0
+                // Do not reset transientErrorCount here. A recognizer can reach
+                // "ready" and then fail on the network every time; resetting on
+                // ready would make the recovery loop run forever at 500 ms.
                 onListeningStateChanged?.invoke(true)
                 Log.d(tag, "In-app recognizer ready for speech.")
             }
 
             override fun onBeginningOfSpeech() {
+                if (!isCurrentSession()) return
                 Log.d(tag, "Speech detected.")
             }
 
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onRmsChanged(rmsdB: Float) {
+                if (!isCurrentSession()) return
+            }
 
-            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onBufferReceived(buffer: ByteArray?) {
+                if (!isCurrentSession()) return
+            }
 
             override fun onEndOfSpeech() {
+                if (!isCurrentSession()) return
                 isListening = false
-                suppressSystemSoundsTemporarily(200L)
+                recognitionSessionActive = false
+                stopInProgress = false
+                awaitingFinalResult = true
+                onListeningStateChanged?.invoke(false)
+                // The recognizer may still be finalizing this utterance. Its
+                // result/error callback (or the handoff timeout) releases the
+                // microphone; opening AudioRecord here would still overlap it.
                 Log.d(tag, "Speech ended. Processing audio.")
             }
 
             override fun onError(error: Int) {
+                if (!isCurrentSession()) return
                 isListening = false
+                recognitionSessionActive = false
+                stopInProgress = false
+                awaitingFinalResult = false
+                cancelScheduledRestart()
+                onListeningStateChanged?.invoke(false)
+                completePendingPauses()
 
                 Log.w(tag, "SpeechRecognizer onError: code=$error")
 
-                // 1. Standby timeout (no speech detected) - seamless continuous restart without mic state oscillation
-                if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                    if (isContinuousMode && !isPaused && hasAudioPermission()) {
-                        mainHandler.postDelayed({
-                            if (isContinuousMode && !isPaused) {
-                                try {
-                                    speechRecognizer?.cancel()
-                                    speechRecognizer?.startListening(buildIntent(currentLanguageCode))
-                                    isListening = true
-                                } catch (_: Exception) {
-                                    startListening(currentLanguageCode, forceRestart = true)
-                                }
-                            }
-                        }, 80L)
-                    }
+                // Results produced while speech was being cancelled for TTS or
+                // direct recording must not leak into the new audio session.
+                if (isPaused) return
+
+                // A timeout is normal in continuous wake-word mode. Restart once,
+                // after a short settling delay, instead of from every callback.
+                if (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                ) {
+                    scheduleRestart(350L)
                     return
                 }
 
-                onListeningStateChanged?.invoke(false)
-
-                // 2. Recognizer is busy -> reset and resume quickly
                 if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
                     destroyRecognizerInternal()
-                    if (isContinuousMode && !isPaused && hasAudioPermission()) {
-                        mainHandler.postDelayed({
-                            if (!isPaused && isContinuousMode) {
-                                startListening(currentLanguageCode, forceRestart = true)
-                            }
-                        }, 250L)
-                    }
+                    scheduleRecoveryRestart()
                     return
                 }
 
-                // 3. Client error (Error 5): binding drop -> self-heal
                 if (error == SpeechRecognizer.ERROR_CLIENT) {
                     handleClientError()
                     return
                 }
 
-                // 4. Insufficient permissions (Error 9)
                 if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                     onError("Microphone permission required. Please allow access in Settings.")
                     return
                 }
 
-                // Other transient errors -> fast restart
-                if (isContinuousMode && !isPaused && hasAudioPermission()) {
-                    mainHandler.postDelayed({
-                        if (isContinuousMode && !isPaused && !isListening) {
-                            startListening(currentLanguageCode)
-                        }
-                    }, 500L)
+                if (error == SpeechRecognizer.ERROR_AUDIO) {
+                    onError("Microphone error. Tap again to retry.")
+                    scheduleRecoveryRestart()
+                    return
                 }
+
+                scheduleRecoveryRestart()
             }
 
             override fun onResults(results: Bundle?) {
+                if (!isCurrentSession()) return
                 isListening = false
+                recognitionSessionActive = false
+                stopInProgress = false
+                awaitingFinalResult = false
+                cancelScheduledRestart()
                 clientErrorCount = 0
+                transientErrorCount = 0
                 onListeningStateChanged?.invoke(false)
+                completePendingPauses()
+
+                if (isPaused) return
 
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
                 val bestText = selectBestTranscript(matches)
@@ -286,17 +373,12 @@ class SpeechRecognizerHelper(
                     onResult(bestText)
                 }
 
-                // Automatically keep listening in continuous wake-word mode
-                if (isContinuousMode && !isPaused && hasAudioPermission()) {
-                    mainHandler.postDelayed({
-                        if (isContinuousMode && !isPaused && !isListening) {
-                            startListening(currentLanguageCode)
-                        }
-                    }, 150L)
-                }
+                // Automatically keep listening in continuous wake-word mode.
+                scheduleRestart(250L)
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (!isCurrentSession()) return
                 // Keep recognizing full user sentence without premature cut-off.
                 // Aborting here truncates the utterance ("Hey BlindSight what's ahead?")
                 // and drops the user's question before they finish speaking.
@@ -307,22 +389,44 @@ class SpeechRecognizerHelper(
                 }
             }
 
-            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {
+                if (!isCurrentSession()) return
+            }
         }
+    }
+
+    /**
+     * Back off repeated recognizer failures. Network/server/audio errors are
+     * not fixed by restarting every 80ms; an unbounded rapid restart is what
+     * makes the microphone state flicker and the system recognizer beep.
+     */
+    private fun scheduleRecoveryRestart() {
+        if (isPaused || !isContinuousMode) return
+        transientErrorCount++
+        if (transientErrorCount > 5) {
+            transientErrorCount = 0
+            onError("Speech recognition is unavailable right now. Tap the center button to try again.")
+            return
+        }
+        val shift = (transientErrorCount - 1).coerceIn(0, 4)
+        val delayMs = (500L * (1L shl shift)).coerceAtMost(5000L)
+        Log.d(tag, "Scheduling recognizer recovery in ${delayMs}ms (attempt $transientErrorCount).")
+        scheduleRestart(delayMs)
     }
 
     private fun handleClientError() {
         clientErrorCount++
         Log.w(tag, "Encountered ERROR_CLIENT ($clientErrorCount/$maxClientRetries).")
+        cancelScheduledRestart()
         destroyRecognizerInternal()
+        completePendingPauses()
 
+        if (isPaused) {
+            clientErrorCount = 0
+            return
+        }
         if (isContinuousMode && clientErrorCount <= maxClientRetries) {
-            val backoffMs = 500L * clientErrorCount
-            mainHandler.postDelayed({
-                if (!isPaused && hasAudioPermission() && isContinuousMode) {
-                    startListening(currentLanguageCode, forceRestart = true)
-                }
-            }, backoffMs)
+            scheduleRestart(500L * clientErrorCount)
         } else {
             clientErrorCount = 0
             onError("Tap center button to speak.")
@@ -342,6 +446,7 @@ class SpeechRecognizerHelper(
 
     fun startListening(languageCode: String = currentLanguageCode, forceRestart: Boolean = false) {
         mainHandler.post {
+            cancelScheduledRestart()
             val lockedLocale = sanitizeLocale(languageCode)
             currentLanguageCode = lockedLocale
             isPaused = false
@@ -357,13 +462,13 @@ class SpeechRecognizerHelper(
             }
 
             if (speechRecognizer == null) {
-                destroyRecognizerInternal()
                 try {
                     speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
-                        setRecognitionListener(createListener())
+                        setRecognitionListener(createListener(sessionGeneration))
                     }
                 } catch (e: Exception) {
                     Log.e(tag, "createSpeechRecognizer failed in startListening: ${e.message}", e)
+                    onError("Speech recognition is unavailable on this device.")
                     return@post
                 }
             }
@@ -373,23 +478,32 @@ class SpeechRecognizerHelper(
                 return@post
             }
 
-            // Cancel any prior session to clear state before startListening
             try {
                 speechRecognizer?.cancel()
             } catch (e: Exception) {
                 Log.w(tag, "Cancel error: ${e.message}")
             }
 
+            // Invalidate callbacks from the cancelled session before starting
+            // the next one. Without this, an old ERROR_CLIENT/onResults can land
+            // after the new start and reset its state, causing a restart loop.
+            sessionGeneration++
+            val generation = sessionGeneration
+            try {
+                speechRecognizer?.setRecognitionListener(createListener(generation))
+            } catch (e: Exception) {
+                Log.w(tag, "Could not refresh recognition listener: ${e.message}")
+            }
+
             val intent = buildIntent(lockedLocale)
 
             try {
-                // Ensure audio mode is normal so ambient microphone stream is clear and responsive
                 audioManager?.mode = AudioManager.MODE_NORMAL
-                // Suppress Google Assistant prompt sound effect
-                suppressSystemSoundsTemporarily(320L)
                 speechRecognizer?.startListening(intent)
                 isListening = true
-                onListeningStateChanged?.invoke(true)
+                recognitionSessionActive = true
+                stopInProgress = false
+                awaitingFinalResult = false
                 Log.d(tag, "In-app startListening called successfully with clean audio stream.")
             } catch (e: Exception) {
                 try { audioManager?.mode = AudioManager.MODE_NORMAL } catch (_: Exception) {}
@@ -399,42 +513,86 @@ class SpeechRecognizerHelper(
         }
     }
 
-    fun pauseListening() {
+    /**
+     * Stop before the caller opens another audio input. The callback runs only
+     * after the recognizer's result/error callback has ended the session (or a
+     * timeout has destroyed it). Calling AudioRecord.startRecording() immediately
+     * after this method is what made the two mic clients fight.
+     */
+    fun pauseListening(onPaused: (() -> Unit)? = null) {
+        isPaused = true
         mainHandler.post {
-            isPaused = true
+            cancelScheduledRestart()
+            if (onPaused != null) {
+                pauseCallbacks.add(onPaused)
+            }
+            val needsReleaseWait = isListening || recognitionSessionActive ||
+                stopInProgress || awaitingFinalResult
             stopListeningInternal()
+            if (!needsReleaseWait) {
+                completePendingPauses()
+            } else {
+                armPauseTimeout()
+            }
         }
     }
 
     fun resumeListening(languageCode: String = currentLanguageCode) {
         mainHandler.post {
             isPaused = false
-            mainHandler.postDelayed({
-                if (!isListening && hasAudioPermission()) {
-                    startListening(languageCode)
-                }
-            }, 250)
+            clearPauseTimeout()
+            pauseCallbacks.clear()
+            cancelScheduledRestart()
+            currentLanguageCode = sanitizeLocale(languageCode)
+            if (!isListening && !recognitionSessionActive && !stopInProgress &&
+                !awaitingFinalResult && hasAudioPermission()
+            ) {
+                scheduleRestart(250L)
+            }
+        }
+    }
+
+    /**
+     * Finish the current utterance but keep the session's result path alive.
+     * This is the tap-to-stop counterpart to startListening: onResults still
+     * reaches the ViewModel, which then pauses the recognizer for thinking/TTS.
+     */
+    fun finishListening() {
+        mainHandler.post {
+            isPaused = false
+            cancelScheduledRestart()
+            stopListeningInternal()
         }
     }
 
     fun stopListening() {
         mainHandler.post {
+            isPaused = true
+            cancelScheduledRestart()
             stopListeningInternal()
         }
     }
 
     private fun stopListeningInternal() {
-        if (isListening) {
-            try {
-                audioManager?.mode = AudioManager.MODE_NORMAL
-            } catch (_: Exception) {}
-            try {
-                speechRecognizer?.stopListening()
-            } catch (e: Exception) {
-                Log.w(tag, "Error stopping listening: ${e.message}")
-            }
-            isListening = false
+        val hasSession = isListening || recognitionSessionActive ||
+            stopInProgress || awaitingFinalResult
+        if (!hasSession) {
             onListeningStateChanged?.invoke(false)
+            return
+        }
+
+        isListening = false
+        stopInProgress = true
+        onListeningStateChanged?.invoke(false)
+        try {
+            audioManager?.mode = AudioManager.MODE_NORMAL
+        } catch (_: Exception) {}
+        try {
+            speechRecognizer?.stopListening()
+        } catch (e: Exception) {
+            Log.w(tag, "Error stopping listening: ${e.message}")
+            destroyRecognizerInternal()
+            completePendingPauses()
         }
     }
 
@@ -442,10 +600,14 @@ class SpeechRecognizerHelper(
         mainHandler.post {
             Log.d(tag, "Microphone permission confirmed. Standby ready.")
             clientErrorCount = 0
+            transientErrorCount = 0
+            cancelScheduledRestart()
+            clearPauseTimeout()
+            pauseCallbacks.clear()
             destroyRecognizerInternal()
-            // Do not aggressively auto-start flapping recognizer on launch unless continuous mode is active
             if (isContinuousMode) {
-                startListening(languageCode, forceRestart = true)
+                isPaused = false
+                scheduleRestart(250L)
             }
         }
     }
@@ -453,6 +615,9 @@ class SpeechRecognizerHelper(
     fun destroy() {
         mainHandler.post {
             isPaused = true
+            cancelScheduledRestart()
+            clearPauseTimeout()
+            pauseCallbacks.clear()
             mainHandler.removeCallbacksAndMessages(null)
             destroyRecognizerInternal()
         }
