@@ -39,6 +39,8 @@ function apkMimePlugin(): Plugin {
   };
 }
 
+const publicAiOrigin = process.env.BLINDSIGHT_DEV_AI_ORIGIN || 'https://blindsightai.vercel.app';
+
 export default defineConfig({
   plugins: [react(), apkMimePlugin()],
   // Only VITE_ variables may reach import.meta.env. A provider key belongs in
@@ -74,9 +76,13 @@ export default defineConfig({
       // previews on the same same-origin contract as production; every other
       // API route still belongs to the local gateway.
       '/api/ai': {
-        target: process.env.BLINDSIGHT_DEV_AI_ORIGIN || 'https://blindsightai.vercel.app',
+        target: publicAiOrigin,
         changeOrigin: true,
-        secure: true
+        secure: publicAiOrigin.startsWith('https:'),
+        // The browser sends Origin on POST. Through a proxy its Host is the
+        // upstream's, so leaving a localhost Origin attached would make the
+        // production endpoint reject its own development proxy as cross-site.
+        headers: { Origin: publicAiOrigin }
       },
       '/api': {
         target: 'http://127.0.0.1:5000',
@@ -99,9 +105,13 @@ export default defineConfig({
     allowedHosts: true,
     proxy: {
       '/api/ai': {
-        target: process.env.BLINDSIGHT_DEV_AI_ORIGIN || 'https://blindsightai.vercel.app',
+        target: publicAiOrigin,
         changeOrigin: true,
-        secure: true
+        secure: publicAiOrigin.startsWith('https:'),
+        // The browser sends Origin on POST. Through a proxy its Host is the
+        // upstream's, so leaving a localhost Origin attached would make the
+        // production endpoint reject its own development proxy as cross-site.
+        headers: { Origin: publicAiOrigin }
       },
       '/api': {
         target: 'http://127.0.0.1:5000',
