@@ -140,23 +140,43 @@ jobs:
           # refusing. Tolerant on purpose: if keytool cannot read the scheme,
           # SIGNING stays empty, the field is omitted, and the app falls back to
           # the post-download check it already had. Never a guessed value.
+          # apksigner FIRST, keytool only as a fallback.
+          #
+          # keytool -printcert -jarfile can read a v1 (JAR) signature and nothing
+          # else. A debug build at minSdk 26 is signed with APK Signature Scheme
+          # v2/v3 only, so on a real runner keytool printed "Not a signed jar file",
+          # SIGNING stayed empty, the field was omitted, and the app went on
+          # downloading 23 MB before failing at install with a signature conflict -
+          # precisely what this step exists to prevent. It survived two rounds of
+          # tests because every fixture was keytool-shaped: a synthetic-fixture test
+          # proves the parser works on the output you imagined, not on the output the
+          # tool produces. The warning below is what made the real cause visible.
+          #
           # sed, not awk -F': *'. That field separator splits on EVERY colon,
-          # including the ones inside the fingerprint, so '$2' was "00" - two hex
-          # digits out of sixty-four. The validator then rejected it, the field
-          # was omitted, and the app went on downloading 23 MB before refusing,
-          # which is exactly what this step exists to prevent. The omission looked
-          # like the intended tolerance for an unreadable certificate, so nothing
-          # downstream complained: tolerance that silently absorbs a parsing bug
-          # is not tolerance. tools/test_edge_server.py now runs this pipeline
-          # against synthetic keytool output and requires a real fingerprint out.
-          SIGNING="$(keytool -printcert -jarfile public/BlindSight-testing.apk 2>/dev/null \
-            | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -1 || true)"
+          # including the ones inside a keytool fingerprint, so '$2' was "00" - two
+          # hex digits out of sixty-four. Tolerance that silently absorbs a parsing
+          # bug is not tolerance.
+          APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
+          SIGNING=""
+          if [ -n "$APKSIGNER" ]; then
+            SIGNING="$("$APKSIGNER" verify --print-certs public/BlindSight-testing.apk 2>/dev/null \
+              | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | head -1 || true)"
+          fi
+          if [ -z "$SIGNING" ]; then
+            SIGNING="$(keytool -printcert -jarfile public/BlindSight-testing.apk 2>/dev/null \
+              | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -1 || true)"
+          fi
           if [ -n "$SIGNING" ]; then
-            echo "APK signing certificate SHA256: $SIGNING"
+            echo "APK signing certificate SHA256: $SIGNING (from ${APKSIGNER:-keytool})"
           else
             echo "::warning::Could not read the APK signing certificate; version.json will omit apkSigningSha256 and the app falls back to its post-download check."
-            # Show what keytool actually printed, so the next parsing bug is
-            # diagnosable from the annotations instead of invisible.
+            # Show what BOTH tools printed, so the next parsing bug is diagnosable
+            # from the annotations instead of invisible.
+            if [ -n "$APKSIGNER" ]; then
+              echo "::warning::apksigner ($APKSIGNER) output was: $("$APKSIGNER" verify --print-certs public/BlindSight-testing.apk 2>&1 | grep -i -m3 'sha-256\|does not verify\|not a signed\|exception' || echo '<empty>')"
+            else
+              echo "::warning::apksigner not found under $ANDROID_HOME/build-tools/ - build-tools may not have installed"
+            fi
             echo "::warning::keytool output was: $(keytool -printcert -jarfile public/BlindSight-testing.apk 2>&1 | grep -i -m3 'sha256\|not a signed\|exception' || echo '<empty>')"
           fi
           python tools/write_version_json.py \
