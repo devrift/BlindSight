@@ -227,13 +227,16 @@ class CompanionRepository(private val context: Context) {
      * like "none" sent as a bearer token comes back 401 and reads as a broken
      * gateway rather than as an unconfigured one.
      *
-     * There is no settings field for this yet. SettingsDialog offers a preset button
-     * for the address and no editable text input anywhere, so adding one is a UI
-     * change rather than a wiring change, and it is not something to guess at blind.
-     * Until it exists, turning the token on at the gateway stops this app reaching
-     * the protected routes and it falls back to its offline answers - which is why
-     * the gateway's own startup warning and docs say not to enable it on a phone
-     * install.
+     * SettingsDialog now has a gateway section with an address field and a masked
+     * token field, saved through BlindSightViewModel.setGatewayToken. The token is
+     * deliberately NOT copied into UiState - only whether one is configured - so a
+     * state dump or an observer cannot expose it. The field is write-only: leaving
+     * it blank keeps the saved token, and a separate button clears it.
+     *
+     * Turning the token on at the gateway without entering it here still means the
+     * protected routes answer 401 and the app falls back to its offline answers.
+     * That is the honest outcome, not a silent failure: those answers say they are
+     * offline, and the 401 is logged without the token.
      */
     fun getGatewayToken(): String {
         val saved = prefs.getString("gateway_token", "")?.trim() ?: ""

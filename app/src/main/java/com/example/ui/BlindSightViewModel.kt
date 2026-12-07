@@ -50,6 +50,10 @@ data class UiState(
     val isStandbyPaused: Boolean = false,
     val highContrastYellow: Boolean = false,
     val gatewayUrl: String = "",
+    // Whether a gateway token is stored. The token itself is deliberately NOT in
+    // this state object: UiState is copied, logged and observed all over the app,
+    // and a secret in a state flow is one debug print away from leaking.
+    val gatewayTokenConfigured: Boolean = false,
     val latestFrameBytes: ByteArray? = null,
     val latestFrameSource: CameraSource = CameraSource.NONE,
     val isPhoneCameraFallbackEnabled: Boolean = true,
@@ -108,7 +112,8 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             doubleTapAction = dTap,
             tripleTapAction = tTap,
             canInstallPackages = updateHelper.canInstallPackages(),
-            gatewayUrl = repository.getGatewayUrl()
+            gatewayUrl = repository.getGatewayUrl(),
+            gatewayTokenConfigured = repository.getGatewayToken().isNotEmpty()
         )
 
         viewModelScope.launch {
@@ -222,6 +227,26 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun getGeminiApiKey(): String = repository.getGeminiApiKey()
+
+    /**
+     * Save or clear the gateway's BLINDSIGHT_API_TOKEN.
+     *
+     * The token is written straight to the repository and only a configured-or-not
+     * boolean is kept in UiState, so the secret is never held in a state flow.
+     * This does not claim the token is correct: /api/health is public, so there is
+     * no cheap way to verify it here. The next gateway request either succeeds or
+     * falls back to the offline answers, which say they are offline.
+     */
+    fun setGatewayToken(token: String) {
+        repository.setGatewayToken(token)
+        val configured = repository.getGatewayToken().isNotEmpty()
+        _uiState.value = _uiState.value.copy(gatewayTokenConfigured = configured)
+        hapticHelper.vibrateConfirm()
+        speak(
+            if (configured) "Gateway access token saved. It will be sent with gateway requests."
+            else "Gateway access token cleared. Gateway requests will be sent without one."
+        )
+    }
 
     fun setGeminiApiKey(key: String) {
         repository.setGeminiApiKey(key)

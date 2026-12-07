@@ -198,6 +198,28 @@ def _gateway_token() -> str:
     return _configured_key("BLINDSIGHT_API_TOKEN")
 
 
+# Below this, a token is guessable on a network where anyone can send requests as
+# fast as the gateway answers them. 16 random characters is already far past
+# guessing; the point of the warning is the human-chosen "blindsight" case.
+MIN_TOKEN_CHARS = 16
+
+
+def token_strength_problem(token: str) -> str:
+    """Why this token is weak, or "" when it is not.
+
+    Reported at startup only, never on a route: /health is public, so a strength
+    verdict there would tell an attacker how hard to try.
+    """
+    if token and len(token) < MIN_TOKEN_CHARS:
+        return (
+            f"BLINDSIGHT_API_TOKEN is only {len(token)} characters, which is "
+            f"short enough to guess on a local network. Generate one with: "
+            f"python3 -c \"import secrets; "
+            f"print(secrets.token_urlsafe(24))\""
+        )
+    return ""
+
+
 def _rate_limit_per_minute() -> int:
     """POSTs allowed per minute per caller, or 0 when limiting is off."""
     raw = (os.getenv("BLINDSIGHT_CHAT_RATE_LIMIT") or "").strip()
@@ -248,7 +270,14 @@ def enforce_access_policy():
             supplied = request.headers.get("X-BlindSight-Token", "")
         # compare_digest, not ==: a token check that short-circuits on the first
         # differing byte is measurable, and this guards a paid API key.
-        if not hmac.compare_digest(supplied.strip(), token):
+        #
+        # Encoded to bytes first because compare_digest on two str raises
+        # TypeError for any non-ASCII character. A token pasted with an accent or a
+        # smart quote therefore turned every protected route into a 500 instead of
+        # a 401 - the gateway looked configured and answered nothing. Bytes accept
+        # the full range and keep the comparison constant-time.
+        if not hmac.compare_digest(supplied.strip().encode("utf-8"),
+                                   token.encode("utf-8")):
             return jsonify({
                 "error": "gateway_auth_failed",
                 "detail": (
@@ -932,17 +961,23 @@ def announce_access_policy() -> None:
     """
     token = _gateway_token()
     limit = _rate_limit_per_minute()
-    if token and limit:
+    weak = token_strength_problem(token)
+    if token and limit and not weak:
         print(f"[policy] token auth ON for {len(PROTECTED_ROUTES)} routes; "
               f"rate limit {limit}/min per address.", flush=True)
         return
-    print("[policy] WARNING: this gateway is OPEN on the local network.", flush=True)
+    print("[policy] WARNING: this gateway is not fully protected.", flush=True)
     if not token:
         print("[policy]   no BLINDSIGHT_API_TOKEN - any device that can reach it "
               "can call every route and spend the GROQ_API_KEY it holds.", flush=True)
     if not limit:
         print("[policy]   no BLINDSIGHT_CHAT_RATE_LIMIT - nothing caps how often "
               "one device may ask.", flush=True)
+    if weak:
+        print(f"[policy]   {weak}", flush=True)
+    # The token is never printed, here or anywhere else: this banner goes to the
+    # journal, and a credential in a log is a credential anyone with the log can
+    # read. Its length is the most that is ever said about it.
     print("[policy]   Both are off by default so an upgrade cannot break a working "
           "install. Set them in edge_server/.env to turn them on.", flush=True)
 

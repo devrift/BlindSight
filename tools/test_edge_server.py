@@ -1048,6 +1048,82 @@ def main() -> int:
         check("nothing in the app reverses a string literal into a credential",
               '".reversed()' not in kotlin)
 
+    # ------------------------------------- the gateway token reaches the phone
+    # Enabling BLINDSIGHT_API_TOKEN used to silently drop the phone to its offline
+    # answers: the repository could store a token and the one gateway call site
+    # would send it, but no screen could set it. These pin the whole path, because
+    # a field that exists and is never rendered is the defect being replaced.
+    app_java = REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
+    repo_file = app_java / "data" / "repository" / "CompanionRepository.kt"
+    settings_dialog = app_java / "ui" / "components" / "SettingsDialog.kt"
+    screen = app_java / "ui" / "BlindSightScreen.kt"
+    view_model = app_java / "ui" / "BlindSightViewModel.kt"
+    for label, path in (("CompanionRepository.kt", repo_file),
+                        ("SettingsDialog.kt", settings_dialog),
+                        ("BlindSightScreen.kt", screen),
+                        ("BlindSightViewModel.kt", view_model)):
+        assert path.is_file(), f"{label} is missing - gateway token checks cannot run"
+    kotlin = repo_file.read_text()
+    dialog_text = settings_dialog.read_text()
+    screen_text = screen.read_text()
+    view_model_text = view_model.read_text()
+
+    # The gateway token is a credential too. It may be attached only where the base
+    # URL is the configured gateway: two other call sites post straight to
+    # api.groq.com, and the frame fetch scans arbitrary LAN hosts, which would hand
+    # the token to a third party.
+    check("the gateway token is attached at the gateway choke point only",
+          kotlin.count("Bearer $" + "gatewayToken") == 1,
+          "the token must not reach api.groq.com or a scanned LAN host")
+    check("the gateway token is never passed to a log call",
+          re.search(r"Log\.[diwev]\([^\n]*gatewayToken", kotlin) is None,
+          "logcat is readable by anyone with the device")
+    check("the repository filters placeholder tokens, not just an empty one",
+          "placeholders" in kotlin and '"none"' in kotlin
+          and '"default"' in kotlin)
+
+    check("the settings screen declares the gateway token inputs",
+          "onGatewayTokenChange: (String) -> Unit = {}" in dialog_text
+          and "gatewayTokenConfigured: Boolean = false" in dialog_text)
+    check("the settings screen renders a gateway token field",
+          "onGatewayTokenChange" in dialog_text and "Gateway token" in dialog_text)
+    check("the gateway token field is masked unless the user reveals it",
+          "PasswordVisualTransformation" in dialog_text
+          and "showGatewayToken" in dialog_text)
+    check("the token field does not keep the secret after saving",
+          'gatewayTokenInput = ""' in dialog_text)
+    check("the settings screen is wired to the ViewModel",
+          "onGatewayTokenChange = { viewModel.setGatewayToken(it) }" in screen_text
+          and "gatewayTokenConfigured = uiState.gatewayTokenConfigured"
+          in screen_text)
+    check("the ViewModel saves the token through the repository",
+          "repository.setGatewayToken(token)" in view_model_text)
+    # The secret must not become observable state: a copied data class or a debug
+    # print would expose it. Only a boolean belongs in UiState.
+    ui_state = re.search(r"data class UiState\((.*?)\n\)", view_model_text,
+                         re.DOTALL)
+    check("the UiState declaration was found",
+          ui_state is not None, "the check cannot be allowed to go vacuous")
+    check("only whether a token exists enters UiState, never the token",
+          ui_state is not None
+          and "gatewayTokenConfigured" in ui_state.group(1)
+          and not re.search(r"\bval gatewayToken: String", ui_state.group(1)),
+          "a secret in a state flow is one observer away from a log")
+
+    # The docs must not go on telling users the phone cannot take a token now that
+    # it can. That warning is what made the feature unusable in practice: people
+    # followed it and left the gateway open.
+    env_example = EDGE_DIR / ".env.example"
+    assert env_example.is_file(), "edge_server/.env.example is missing"
+    env_text = env_example.read_text()
+    check("the gateway env example no longer says the phone cannot take a token",
+          "no settings field" not in env_text
+          and "Do not enable this" not in env_text)
+    check("the gateway env example tells you where to enter the token",
+          "Gateway token" in env_text)
+    check("the gateway env example tells you to generate one",
+          "secrets.token_urlsafe" in env_text)
+
     # --------------------------------------------- APK signing-key compatibility
     # CI regenerates its debug keystore on every run, so each published APK is
     # signed with a DIFFERENT key and Android will never install one over another.
@@ -1525,6 +1601,25 @@ def main() -> int:
               client.get("/health").get_json().get("auth_required") is False
               and client.post("/api/chat", json={"prompt": "hi"}).status_code != 401)
 
+        # A token pasted with an accent or a smart quote used to be a 500 on every
+        # protected route: hmac.compare_digest raises TypeError on non-ASCII str.
+        # It must be an ordinary 401 for the wrong value and success for the right
+        # one. The transport is latin-1, so this uses an accented token that a real
+        # HTTP header can carry.
+        os.environ["BLINDSIGHT_API_TOKEN"] = "pässwörd-token-1234"
+        r_no = client.post("/api/chat", json={"prompt": "hi"})
+        r_wrong = client.post("/api/chat", json={"prompt": "hi"},
+                              headers={"Authorization": "Bearer wrong"})
+        check("a non-ASCII gateway token answers 401, not 500",
+              r_no.status_code == 401 and r_wrong.status_code == 401,
+              f"no header -> {r_no.status_code}, wrong -> {r_wrong.status_code}")
+        r_right = client.post(
+            "/api/chat", json={"prompt": "hi"},
+            headers={"Authorization": "Bearer pässwörd-token-1234"})
+        check("the right non-ASCII token is still accepted",
+              r_right.status_code != 401,
+              f"got {r_right.status_code}")
+
         os.environ["BLINDSIGHT_API_TOKEN"] = "tok_test_secret"
         body = {"prompt": "what is ahead of me"}
         check("a protected route refuses a request with no token",
@@ -1550,6 +1645,35 @@ def main() -> int:
               "the browser would report a network error instead of the real cause")
         check("/health reports that auth is now required",
               client.get("/health").get_json().get("auth_required") is True)
+
+        # The startup banner goes to the journal. It must describe the policy
+        # without ever printing the credential, and it must say when a token is
+        # short enough to guess.
+        import io
+        banner = io.StringIO()
+        os.environ["BLINDSIGHT_API_TOKEN"] = "tok_test_secret_long_enough"
+        os.environ["BLINDSIGHT_CHAT_RATE_LIMIT"] = "20"
+        with contextlib.redirect_stdout(banner):
+            server.announce_access_policy()
+        check("the startup banner reports auth on",
+              "token auth ON" in banner.getvalue(), banner.getvalue()[:200])
+        check("the startup banner never prints the token",
+              "tok_test_secret_long_enough" not in banner.getvalue(),
+              "a credential in the journal is a credential for anyone with it")
+
+        weak_banner = io.StringIO()
+        os.environ["BLINDSIGHT_API_TOKEN"] = "blindsight"
+        with contextlib.redirect_stdout(weak_banner):
+            server.announce_access_policy()
+        check("a short token is named as weak at startup",
+              "short enough to guess" in weak_banner.getvalue(),
+              weak_banner.getvalue()[:300])
+        check("the weak-token warning offers a generator, not a lecture",
+              "secrets.token_urlsafe" in weak_banner.getvalue())
+        check("the weak-token warning does not print the token either",
+              "blindsight" not in weak_banner.getvalue())
+        # Restore the token the rate-limit block below authenticates with.
+        os.environ["BLINDSIGHT_API_TOKEN"] = "tok_test_secret"
 
         # Rate limiting, on the same client.
         os.environ["BLINDSIGHT_CHAT_RATE_LIMIT"] = "3"

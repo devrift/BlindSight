@@ -75,9 +75,13 @@ Without a key the app still works; cloud questions get an honest
 
 The gateway is **open to your whole network** and serves plain HTTP until you set
 `BLINDSIGHT_API_TOKEN` and `BLINDSIGHT_CHAT_RATE_LIMIT` in that same `.env`. It
-prints on every start which of the two are active. Before turning the token on,
-read the warning in `README.md`: the web app can send one, the Android app cannot
-yet, so enabling it drops the phone to its offline answers.
+prints on every start which of the two are active. Generate the token with
+`python3 -c "import secrets; print(secrets.token_urlsafe(24))"`, then put the same
+value in the Android app under Settings → BlindSight Hardware → Gateway token,
+and in the web app's edge camera modal if you use the browser companion. A client
+without it gets a 401 and falls back to its offline answers rather than failing
+silently. The token is sent in clear text over HTTP, so use it on a network you
+control, not as a substitute for TLS.
 
 ## Using Antigravity or another editor?
 

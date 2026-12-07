@@ -216,12 +216,24 @@ BLINDSIGHT_CHAT_RATE_LIMIT=20               # POSTs per minute per address, then
 ```
 
 `/health` stays open either way and reports `auth_required` and
-`rate_limit_per_minute`, so a client can tell "offline" from "wrong token". The web
-app has a field for the token in its edge camera modal. **The Android app does not
-yet** — it can send one but has no settings input to store it in, so with a token
-set the phone falls back to its offline answers. Do not enable the token on an
-install that depends on the phone. And a token is not encryption: without TLS it
-still crosses the LAN in clear text.
+`rate_limit_per_minute`, so a client can tell "offline" from "wrong token".
+
+Both clients can now be given the token, so the gateway can actually be closed:
+
+* **Android:** Settings → BlindSight Hardware → **Gateway token**. The field is
+  masked, "Show token" reveals it for verification, and leaving it blank keeps a
+  token that is already saved. Only whether a token exists is kept in the UI
+  state — the secret itself stays in the repository's private preferences.
+* **Web:** the edge camera modal, beside the gateway address.
+
+Generate the value rather than inventing one:
+`python3 -c "import secrets; print(secrets.token_urlsafe(24))"`. The gateway warns
+at startup below 16 characters and never prints the token itself.
+
+A token is not encryption: without TLS it still crosses the LAN in clear text. Use
+it on a network you control. If a client has no token, the protected routes answer
+401 and the app falls back to its offline answers, which say they are offline,
+rather than presenting a gateway failure as a network one.
 
 Both variables were documented here for a long time and read by nothing at all,
 which is worse than absent: copying the template implied protection that did not

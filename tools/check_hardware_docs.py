@@ -374,9 +374,25 @@ def main() -> int:
               "BLINDSIGHT_API_TOKEN" in diagram and "/api/latest-frame" in diagram)
         check("the diagram names the rate-limit variable",
               "BLINDSIGHT_CHAT_RATE_LIMIT" in diagram)
-        check("the diagram warns that the Android app cannot send a token yet",
-              "no settings field" in diagram,
-              "enabling it would silently drop the phone to its offline answers")
+        # Bidirectional, because the honest answer changed when the UI gained a
+        # field. Before that, the diagram had to warn that enabling auth silently
+        # dropped the phone to offline answers. The opposite warning is now the
+        # false one, so it must be gone and the real location named instead.
+        settings_dialog = (REPO_ROOT
+                           / "app/src/main/java/com/example/ui/components/"
+                             "SettingsDialog.kt").read_text(encoding="utf-8")
+        android_has_token_field = "onGatewayTokenChange" in settings_dialog
+        if android_has_token_field:
+            check("the diagram no longer says the phone cannot take a token",
+                  "no settings field" not in diagram,
+                  "SettingsDialog.kt now has a masked Gateway token field")
+            check("the diagram says where to enter the gateway token on the phone",
+                  "Gateway token" in diagram and "Settings" in diagram,
+                  "a token nobody can enter is still an open gateway")
+        else:
+            check("the diagram warns that the Android app cannot send a token yet",
+                  "no settings field" in diagram,
+                  "enabling it would silently drop the phone to its offline answers")
         check("the diagram says a token is not encryption",
               "not encryption" in diagram,
               "the token still crosses the LAN in clear text without TLS")
