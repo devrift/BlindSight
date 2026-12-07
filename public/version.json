@@ -1,12 +1,12 @@
 {
-  "versionCode": 312,
-  "versionName": "1.5.212",
+  "versionCode": 315,
+  "versionName": "1.5.215",
   "apkUrl": "https://blindsightai.vercel.app/BlindSight.apk",
   "apkBytes": 22970857,
-  "apkSha256": "6b383b767682fc2213019c797f9c700a0edaf80e11a93426cf18c4ca679ff895",
-  "apkSigningSha256": "D8:63:E8:AC:1C:18:AF:60:FC:8C:78:CF:52:22:B3:BD:F5:56:76:FA:E1:78:7D:2D:D1:5A:72:FD:90:0E:D9:E5",
-  "releaseNotes": "Merge pull request #20 from devrift/arena/ba139f19-blindsight",
-  "builtAt": "2026-12-07T16:18:08Z",
-  "commit": "f6a10a0543d79b2b4ef782bb7e7367a8a4f90a5e",
-  "sourceHash": "b7d051f0b46343d69525608d987e9016a9a8873dd2ac8e1df7f5ff197ce988e4"
+  "apkSha256": "d263eaacd9fb5ded5cabe3db72a4d56fc5a2301301ba0c37059901de85afbff1",
+  "apkSigningSha256": "0C:DF:60:79:8D:6D:E2:1F:D3:AC:B6:B3:E5:B5:6F:62:9A:F2:EA:39:ED:05:D4:3E:78:05:09:CB:D4:08:F7:2C",
+  "releaseNotes": "Merge pull request #21 from devrift/arena/14e08c57-blindsight",
+  "builtAt": "2026-12-07T16:51:13Z",
+  "commit": "130e7463c674130b5a87e85416860fed0e919197",
+  "sourceHash": "cbedaabd6ebf895d730f33fc7ab7727fc081989352b58cb6ac0142cf915db614"
 }
