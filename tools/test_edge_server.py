@@ -1061,6 +1061,24 @@ def main() -> int:
     check("the web app never POSTs speech to a localhost-only TTS server",
           "localhost:8000" not in audio_text)
 
+    # ------------------------------------------------ retrying a publish by hand
+    # A main run was cancelled mid-build, so the publish step never ran. GitHub
+    # then refused to re-run it - "cannot be rerun; its workflow file may be
+    # broken", because the workflow had been edited since - and the only recovery
+    # left was to push another commit to main. workflow_dispatch removes that dead
+    # end. Matched by line anchor rather than substring on purpose: the trigger is
+    # explained in a comment directly above it, so the bare word appears in the
+    # file whether or not the trigger does.
+    workflow_text = (REPO_ROOT / ".github" / "workflows" / "android.yml").read_text()
+    check("a publish can be retriggered by hand",
+          re.search(r"^ {2}workflow_dispatch:", workflow_text, re.MULTILINE) is not None)
+    # Folded onto one line because the gate is written as a YAML >- block.
+    flat_workflow = " ".join(workflow_text.split())
+    check("the manual trigger still publishes only from main",
+          "github.ref == 'refs/heads/main' && (github.event_name == 'push' || "
+          "github.event_name == 'workflow_dispatch')" in flat_workflow,
+          "a branch or pull-request run must never publish an APK")
+
     # ---------------------------------------------------------------- report
     failures = [r for r in RESULTS if not r[1].startswith("PASS")]
     for name, outcome in RESULTS:
