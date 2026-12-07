@@ -156,11 +156,22 @@ jobs:
           # including the ones inside a keytool fingerprint, so '$2' was "00" - two
           # hex digits out of sixty-four. Tolerance that silently absorbs a parsing
           # bug is not tolerance.
+          #
+          # The label before "certificate SHA-256 digest:" is NOT stable across
+          # build-tools versions. 37.0.0, which is what the runner image ships, prints
+          #
+          #   V2 Signer: certificate SHA-256 digest: 858f5c35...
+          #
+          # while older ones print "Signer #1 certificate SHA-256 digest:". The first
+          # apksigner version of this step anchored the whole line to "Signer #1" and
+          # so returned nothing on 37.0.0 - a third parsing bug, and again one that
+          # only the warnings below made visible. Match the stable suffix, not the
+          # prefix.
           APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
           SIGNING=""
           if [ -n "$APKSIGNER" ]; then
             SIGNING="$("$APKSIGNER" verify --print-certs public/BlindSight-testing.apk 2>/dev/null \
-              | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | head -1 || true)"
+              | sed -n 's/^.*certificate SHA-256 digest:[[:space:]]*//p' | head -1 || true)"
           fi
           if [ -z "$SIGNING" ]; then
             SIGNING="$(keytool -printcert -jarfile public/BlindSight-testing.apk 2>/dev/null \

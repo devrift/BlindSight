@@ -1123,7 +1123,11 @@ def main() -> int:
             "Verified using v3 scheme (APK Signature Scheme v3): false\n"
             "Number of signers: 1\n"
             "Signer #1 certificate DN: CN=Android Debug, O=Android, C=US\n"
-            f"Signer #1 certificate SHA-256 digest: {bare_hex}\n"
+            # The label is "V2 Signer:" on build-tools 37.0.0, which is what the
+            # runner image ships; older build-tools print "Signer #1". The prefix is
+            # the thing that changed between them and silently broke this extraction
+            # once already, so the fixture carries the format that actually failed.
+            f"V2 Signer: certificate SHA-256 digest: {bare_hex}\n"
             f"Signer #1 certificate SHA-1 digest: {''.join(pairs[:20]).lower()}\n"
             f"Signer #1 certificate MD5 digest: {''.join(pairs[:16]).lower()}\n"
         )
@@ -1135,6 +1139,11 @@ def main() -> int:
         # "apksigner failed but keytool saved it" distinguishable.
         fallback_pairs = [f"{(i + 128) % 256:02X}" for i in range(32)]
         fallback_hex = ":".join(fallback_pairs)
+        # Same output, older build-tools label. Both must keep working: the runner
+        # image decides which apksigner the workflow finds, and that is not pinned.
+        legacy_apksigner_fixture = apksigner_fixture.replace(
+            "V2 Signer: certificate", "Signer #1 certificate")
+
         keytool_fixture = (
             "Certificate fingerprints:\n"
             f"\t SHA1: {':'.join(p[:2] for p in fallback_pairs[:20])}\n"
@@ -1150,7 +1159,7 @@ def main() -> int:
               region.index("apksigner") < region.index("keytool"),
               "apksigner reads v2/v3 signatures; keytool cannot")
 
-        def run_extraction(apksigner_present: bool) -> str:
+        def run_extraction(apksigner_present: bool, fixture=None) -> str:
             """Run the shipped lines with stubbed tools and return $SIGNING."""
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -1167,7 +1176,7 @@ def main() -> int:
                         stub = tool_dir / "apksigner"
                         stub.write_text('#!/bin/sh\nprintf "%s" "$APKSIGNER_FIXTURE"\n')
                         stub.chmod(0o755)
-                    env["APKSIGNER_FIXTURE"] = apksigner_fixture
+                    env["APKSIGNER_FIXTURE"] = fixture or apksigner_fixture
                 else:
                     (fake_home / "build-tools").mkdir(parents=True)
                 stub = bin_dir / "keytool"
@@ -1198,6 +1207,12 @@ def main() -> int:
               != writer.normalise_fingerprint(fallback_hex),
               f"extracted {found!r}, which is the keytool stub's value - so "
               "discovery of apksigner failed and the test would not have noticed")
+
+        legacy = run_extraction(True, legacy_apksigner_fixture)
+        check("apksigner's older 'Signer #1' output format is still accepted",
+              writer.normalise_fingerprint(legacy) == colon_hex,
+              f"extracted {legacy!r} - the runner image picks the apksigner "
+              "version, so both labels must work")
 
         fallback = run_extraction(False)
         check("with no apksigner the workflow falls back to keytool",
