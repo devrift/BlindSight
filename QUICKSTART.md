@@ -97,6 +97,11 @@ with the circuit diagram rather than with the firmware:
   multimeter before the first switch-on.
 * Pin numbers in table form:
   [`docs/hardware/GLASSES_V1_PIN_CHART.md`](docs/hardware/GLASSES_V1_PIN_CHART.md).
+* The same pins as a spreadsheet with a tick-off build checklist, for printing or
+  for working through at the bench:
+  [`docs/hardware/Blindsight_Pin_Connection_Chart.xlsx`](docs/hardware/Blindsight_Pin_Connection_Chart.xlsx).
+  Generated from the firmware, not typed — `python3 tools/make_pin_chart_xlsx.py`
+  rewrites it if a pin ever changes.
 * **Cane** — the earlier 3× HC-SR04 ultrasonic build:
   [`docs/hardware/Blindsight_Wiring_Diagram_v2.html`](docs/hardware/Blindsight_Wiring_Diagram_v2.html).
 
