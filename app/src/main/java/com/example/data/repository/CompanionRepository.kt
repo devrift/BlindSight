@@ -1250,10 +1250,14 @@ class CompanionRepository(private val context: Context) {
 
         for (model in candidateModels) {
             try {
-                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
+                // Keep the credential out of the URL. Android and proxy logs
+                // commonly retain request URLs, and a query-string key would be
+                // written there even though it is user-supplied.
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("x-goog-api-key", apiKey)
                 conn.connectTimeout = 4000
                 conn.readTimeout = 8000
                 conn.doOutput = true

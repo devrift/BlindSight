@@ -41,7 +41,11 @@ function apkMimePlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), apkMimePlugin()],
-  envPrefix: ['VITE_', 'GEMINI_'],
+  // Only VITE_ variables may reach import.meta.env. A provider key belongs in
+  // the Vercel function's server-only environment (api/ai.py), never in the
+  // public bundle. GEMINI_ used to be listed here: adding GEMINI_API_KEY to the
+  // Vercel project would have inlined the provider credential into browser JS.
+  envPrefix: ['VITE_'],
   build: {
     rollupOptions: {
       input: {
@@ -66,6 +70,14 @@ export default defineConfig({
       ignored: ['**/build/**', '**/.gradle/**', '**/app/build/**', '**/*.apk', '**/edge_server/**', '**/*.log']
     },
     proxy: {
+      // The public AI function runs on Vercel, not on the Pi. Keep local
+      // previews on the same same-origin contract as production; every other
+      // API route still belongs to the local gateway.
+      '/api/ai': {
+        target: process.env.BLINDSIGHT_DEV_AI_ORIGIN || 'https://blindsightai.vercel.app',
+        changeOrigin: true,
+        secure: true
+      },
       '/api': {
         target: 'http://127.0.0.1:5000',
         changeOrigin: true
@@ -86,6 +98,11 @@ export default defineConfig({
     strictPort: true,
     allowedHosts: true,
     proxy: {
+      '/api/ai': {
+        target: process.env.BLINDSIGHT_DEV_AI_ORIGIN || 'https://blindsightai.vercel.app',
+        changeOrigin: true,
+        secure: true
+      },
       '/api': {
         target: 'http://127.0.0.1:5000',
         changeOrigin: true

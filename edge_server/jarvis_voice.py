@@ -369,7 +369,10 @@ class JarvisVoiceAssistant:
             models_to_try = [m for m in candidate_models if m and not (m in seen or seen.add(m))]
 
             for model in models_to_try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+                # Credential in a header, not the URL. Request exceptions and
+                # access logs routinely retain URLs, and a query-string key is
+                # therefore a key written to disk.
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
                 audio_b64 = base64.b64encode(wav_bytes).decode("utf-8")
                 prompt = (
                     "Listen to this audio recording of a user speaking to their voice assistant. "
@@ -397,7 +400,15 @@ class JarvisVoiceAssistant:
                         }
                     }
                 }
-                resp = requests.post(url, json=payload, timeout=8)
+                resp = requests.post(
+                    url,
+                    json=payload,
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": api_key,
+                    },
+                    timeout=8,
+                )
                 if resp.status_code == 200:
                     data = resp.json()
                     candidates = data.get("candidates", [])
@@ -567,11 +578,14 @@ class JarvisVoiceAssistant:
 
         for model_name in models_to_try:
             try:
-                model_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+                model_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
                 resp = requests.post(
                     model_url,
                     json=payload,
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": api_key,
+                    },
                     timeout=8.0
                 )
                 if resp.ok:
@@ -587,7 +601,9 @@ class JarvisVoiceAssistant:
                 elif resp.status_code in (503, 500, 404):
                     continue
                 else:
-                    print(f"[BlindSight] Model {model_name} status {resp.status_code}: {resp.text[:120]}")
+                    # Do not echo the provider's error body into the gateway log;
+                    # it is untrusted text and may include request metadata.
+                    print(f"[BlindSight] Model {model_name} status {resp.status_code}")
             except Exception as e:
                 pass
 

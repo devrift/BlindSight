@@ -198,8 +198,17 @@ and the locks stop locking. Threads share it. `edge_server/wsgi.py` also starts
 the wake-word microphone listener, which `python server.py` starts from its
 `__main__` block — code gunicorn never runs.
 
-The gateway is the only component that should hold a model API key. Put it in an
-untracked `.env` beside `edge_server/server.py`:
+Provider keys belong only on server boundaries. There are two:
+
+* the Raspberry Pi gateway, using an untracked `.env` beside `edge_server/server.py`;
+* the public web app's same-origin `api/ai.py` Vercel function, using the
+  project's server environment variables. The browser posts to `/api/ai`; it
+  never receives the key. Add `GEMINI_API_KEY` and/or `GROQ_API_KEY` under
+  **Vercel → Project → Settings → Environment Variables**, then redeploy.
+  Do not add a `VITE_`-prefixed provider key: Vite inlines those into the public
+  JavaScript bundle.
+
+The gateway's own `.env` looks like this:
 
 ```bash
 GROQ_API_KEY=gsk_your_own_key   # enables /api/llm and /api/transcribe
@@ -240,13 +249,16 @@ which is worse than absent: copying the template implied protection that did not
 exist. `tools/test_edge_server.py` now fails if a documented variable is unread,
 and fails if either is listed while unenforced or enforced while undocumented.
 
-The phone carries no key. When it has none in its settings it asks the gateway on
-`/api/llm`, so a published APK contains no credential to extract; without a
-reachable gateway, chat falls back to the offline answers and scene vision says
-plainly that it cannot look. `/health` reports `groq_proxy_active` so a caller can
-see whether the gateway can answer for it. `tools/check_secrets.py` runs in CI and
-fails the build on a committed key, including one hidden by `.reversed()`, base64
-or hex - two real keys were once shipped that way.
+The phone carries no key in a published build. When it has none in its settings
+it asks the gateway on `/api/llm`, so the APK contains no credential to extract;
+without a reachable gateway, chat falls back to the offline answers and scene
+vision says plainly that it cannot look. `/health` reports `groq_proxy_active` so
+a caller can see whether the gateway can answer for it. The web companion uses
+`/api/ai` first and the Pi gateway second; a Vercel deployment with no provider
+key returns `503 no_server_key`, and the browser still tries the configured Pi.
+`tools/check_secrets.py` runs in CI and fails the build on a committed key,
+including one hidden by `.reversed()`, base64 or hex - two real keys were once
+shipped that way.
 
 ### Autonomous Verification & Benchmark Suite
 ```bash

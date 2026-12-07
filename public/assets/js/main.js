@@ -207,8 +207,10 @@
     const modalResults = document.getElementById('modal-results');
     const searchTriggers = document.querySelectorAll('[data-search-trigger]');
 
-    // Pre-indexed documentation search items
-    const searchableItems = [
+    // Pre-indexed documentation search items. The front page and the technical
+    // reference have different anchors, so each page gets its own index rather
+    // than presenting links to sections that do not exist here.
+    const referenceItems = [
       { title: 'Overview & Philosophy', cat: 'Docs', href: '#overview', desc: 'Fail loudly, never optimistically' },
       { title: 'Quickstart Guide (3 Steps)', cat: 'Guide', href: '#quickstart', desc: 'Run on Windows, Pi, Linux or laptop' },
       { title: '3-Tier Safety Architecture', cat: 'Architecture', href: '#architecture', desc: 'Tier 0 Reflex, Tier 1 Edge, Tier 2 Cloud' },
@@ -233,6 +235,21 @@
       { title: 'Android Shell APK Installation', cat: 'Android', href: '#android-app', desc: 'Scoped self-signed SSL trust, background mic' },
       { title: 'Automated CI & 93 Tests Summary', cat: 'Tests', href: '#testing-audit', desc: 'Anti-fake WAV verification, contract tests' }
     ];
+
+    const homeItems = [
+      { title: 'Why it speaks instead of showing', cat: 'About', href: '#why', desc: 'Fail loudly, never optimistically' },
+      { title: 'Three layers, each able to fail alone', cat: 'How it works', href: '#how', desc: 'Reflex on the glasses, companion in the pocket, scene on a Pi' },
+      { title: 'Exactly what it says', cat: 'Voice', href: '#said', desc: 'Real stop, steer, caution and clear clips' },
+      { title: 'What it cannot do', cat: 'Limitations', href: '#limits', desc: 'The honest limits of the sensors, camera, microphone and updater' },
+      { title: 'Specifications', cat: 'Hardware', href: '#specs', desc: 'Measured distances, power, links, languages and setup' },
+      { title: 'Who made it', cat: 'About', href: '#makers', desc: 'Aagastaya Verma and Lavyansh Verma, mentored by Rumpa Dutt' },
+      { title: 'Open the voice app', cat: 'App', href: '/app.html', desc: 'Camera, voice companion and personal memory' },
+      { title: 'Technical reference', cat: 'Docs', href: '/technical.html', desc: 'Wiring, firmware, API and the build pipeline' }
+    ];
+
+    const searchableItems = (
+      document.body.getAttribute('data-page') === 'home' ? homeItems : referenceItems
+    ).filter((item) => !item.href.startsWith('#') || document.getElementById(item.href.slice(1)));
 
     function openSearch() {
       if (searchModal) {
@@ -302,8 +319,9 @@
           e.preventDefault();
           const target = items[selIdx];
           if (target) {
+            const href = target.getAttribute('href') || '';
             target.click();
-            window.location.hash = target.getAttribute('href');
+            if (href.charAt(0) === '#') window.location.hash = href;
             closeSearch();
           }
         } else if (e.key === 'Escape') {

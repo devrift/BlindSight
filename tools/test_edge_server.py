@@ -43,6 +43,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import zipfile
 from pathlib import Path
 from typing import ClassVar
 
@@ -920,6 +921,22 @@ def main() -> int:
                 str(version_doc.get("apkSha256", "")).lower() == digest.hexdigest(),
                 f"advertised {version_doc.get('apkSha256')} real {digest.hexdigest()}",
             )
+            # BuildConfig is a public part of the APK. A provider key placed in
+            # .env would be compiled into it, so inspect the actual shipped bytes
+            # rather than relying on the source scanner, which skips binaries.
+            key_patterns = (
+                re.compile(rb"AIza[0-9A-Za-z_-]{30,}"),
+                re.compile(rb"gsk_[A-Za-z0-9_-]{20,}"),
+                re.compile(rb"AQ\.[A-Za-z0-9_-]{40,}"),
+            )
+            key_hits = 0
+            with zipfile.ZipFile(apk_file) as archive:
+                for member in archive.namelist():
+                    data = archive.read(member)
+                    key_hits += sum(len(pattern.findall(data))
+                                    for pattern in key_patterns)
+            check("the published APK contains no provider API key",
+                  key_hits == 0, f"{key_hits} key-like value(s) in the APK")
 
     # -------------------------------------------- BuildConfig key placeholders
     # The secrets Gradle plugin inlines .env values RAW into BuildConfig.java, so
@@ -1799,6 +1816,254 @@ def main() -> int:
             os.environ["BLINDSIGHT_MODEL_PATH"] = saved_model
         if created:
             stand_in.unlink(missing_ok=True)
+
+    # ------------------------------------------- server-side key transport
+    # Gemini accepts the key in x-goog-api-key. Keeping it out of the URL means
+    # a provider exception, requests debug line, or proxy log cannot capture it.
+    jarvis_source = (EDGE_DIR / "jarvis_voice.py").read_text()
+    check("the gateway does not put the Gemini key in a URL query",
+          "generateContent?key=" not in jarvis_source)
+    check("the gateway sends the Gemini key in the x-goog-api-key header",
+          jarvis_source.count('"x-goog-api-key": api_key') >= 2)
+    check("gateway provider errors do not dump response bodies into logs",
+          "status {resp.status_code}: {resp.text" not in jarvis_source)
+    android_repo = (REPO_ROOT / "app" / "src" / "main" / "java" / "com"
+                    / "example" / "data" / "repository"
+                    / "CompanionRepository.kt")
+    android_source = android_repo.read_text()
+    check("the Android Gemini call also keeps its key out of the URL",
+          "generateContent?key=" not in android_source
+          and 'setRequestProperty("x-goog-api-key", apiKey)' in android_source)
+
+    # ------------------------------------------ Vercel AI proxy (/api/ai)
+    # The public site used to read VITE_GEMINI_API_KEY / VITE_GROQ_API_KEY and
+    # call providers from the browser. Anything Vite inlines is public, so that
+    # was an API-key disclosure, not a configuration detail. The endpoint below
+    # is the new boundary: browser -> same-origin function -> provider.
+    ai_path = REPO_ROOT / "api" / "ai.py"
+    ai_module = None
+    if ai_path.is_file():
+        spec = importlib.util.spec_from_file_location("vercel_ai", ai_path)
+        ai_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ai_module)
+        check("api/ai.py loads", True)
+    else:
+        check("api/ai.py exists", False, str(ai_path))
+
+    vite_source = (REPO_ROOT / "vite.config.ts").read_text()
+    check("Vite does not expose GEMINI_ variables to the browser bundle",
+          "GEMINI_" not in (re.search(r"envPrefix\s*:\s*\[[^]]*\]",
+                                     vite_source).group(0)
+                           if re.search(r"envPrefix\s*:\s*\[[^]]*\]",
+                                        vite_source) else ""),
+          "a provider key in the public bundle is a disclosed key")
+    check("VITE_ is the only browser environment prefix",
+          re.search(r"envPrefix\s*:\s*\[\s*['\"]VITE_['\"]\s*,?\s*\]",
+                    vite_source) is not None)
+
+    vercel_config = json.loads((REPO_ROOT / "vercel.json").read_text())
+    rewrite_sources = [rule.get("source", "")
+                       for rule in vercel_config.get("rewrites", [])]
+    check("the Vercel SPA rewrite does not swallow /api/ai",
+          all("api/" in source or not source.startswith("/(")
+              for source in rewrite_sources)
+          and any("api/" in source for source in rewrite_sources),
+          str(rewrite_sources))
+    vercel_ignore = (REPO_ROOT / ".vercelignore").read_text().splitlines()
+    check("Vercel does not ignore the api function directory",
+          all(line.strip().strip("/") != "api" for line in vercel_ignore))
+
+    check("the browser client has no direct provider endpoint",
+          "generativelanguage.googleapis.com" not in vision_text
+          and "api.groq.com" not in vision_text)
+    check("the browser client never reads a public provider key",
+          "VITE_GEMINI_API_KEY" not in vision_text
+          and "VITE_GROQ_API_KEY" not in vision_text
+          and "import.meta.env?.GEMINI_API_KEY" not in vision_text)
+    check("the web app calls the same-origin server endpoint",
+          "SERVER_AI_PATH = '/api/ai'" in vision_text
+          and "queryServer(prompt, langCode" in vision_text)
+    check("the Pi gateway remains the fallback after the server endpoint",
+          re.search(r"queryServer\(prompt, langCode\)[\s\S]{0,180}?"
+                    r"queryGateway\(prompt, langCode\)", vision_text) is not None)
+    check("the server health probe controls the readiness claim",
+          "probeServer" in app_text and "lastServerOutcome === 'ok'" in vision_text)
+    check("the assistant reply is exposed as a polite live region",
+          'role="status"' in app_text and 'aria-live="polite"' in app_text)
+
+    if ai_module is not None:
+        saved_env = {
+            name: os.environ.get(name)
+            for name in ("GEMINI_API_KEY", "GROQ_API_KEY", "GEMINI_MODEL",
+                         "GROQ_MODEL", "GROQ_VISION_MODEL", "BLINDSIGHT_AI_PROVIDER")
+        }
+        original_post_json = ai_module._post_json
+        try:
+            for name in saved_env:
+                os.environ.pop(name, None)
+            ai_module._post_json = lambda *a, **k: (
+                (_ for _ in ()).throw(AssertionError("network called without a key"))
+            )
+            status, body = ai_module.answer({"prompt": "hello"})
+            check("the endpoint is inert until a server key is configured",
+                  status == 503 and body == {"error": "no_server_key"}, str(body))
+            check("the no-key response names no credential",
+                  "key" not in json.dumps(body).lower().replace("no_server_key", ""))
+
+            os.environ["GEMINI_API_KEY"] = "none"
+            check("placeholder values are not treated as a configured key",
+                  ai_module.configured_providers() == [])
+            os.environ["GEMINI_API_KEY"] = "gemini_fake_key_for_test_only"
+            os.environ["GROQ_API_KEY"] = "groq_fake_key_for_test_only"
+            calls = []
+
+            def fake_provider(url, payload, headers, timeout):
+                calls.append({"url": url, "payload": payload, "headers": headers})
+                return {"candidates": [{"content": {"parts": [
+                    {"text": "The doorway is clear."}
+                ]}}]}
+
+            ai_module._post_json = fake_provider
+            status, body = ai_module.answer({
+                "prompt": "what is ahead?",
+                "lang": "en",
+                "image": "data:image/jpeg;base64," + base64.b64encode(
+                    FAKE_JPEG).decode(),
+            })
+            call = calls[-1]
+            check("a configured Gemini key produces a server-side answer",
+                  status == 200 and body.get("reply") == "The doorway is clear.",
+                  str(body))
+            check("the provider key travels in a header, not a URL",
+                  "gemini_fake_key_for_test_only" in call["headers"].get(
+                      "x-goog-api-key", "")
+                  and "key=" not in call["url"]
+                  and "gemini_fake_key_for_test_only" not in call["url"])
+            check("an image is attached only when the provider really received it",
+                  body.get("imageAttached") is True
+                  and "inline_data" in call["payload"]["contents"][0]["parts"][1])
+            check("the response never echoes the provider key",
+                  "gemini_fake_key_for_test_only" not in json.dumps(body))
+
+            status, body = ai_module.answer({"prompt": "hello", "lang": "pa"})
+            call = calls[-1]
+            check("a text-only request carries no image part",
+                  status == 200 and body.get("imageAttached") is False
+                  and all("inline_data" not in part
+                          for part in call["payload"]["contents"][0]["parts"]))
+            check("Punjabi is sent as the response language, not defaulted silently",
+                  "Punjabi" in call["payload"]["contents"][0]["parts"][0]["text"])
+
+            # Groq receives the image only through its vision path.
+            os.environ["BLINDSIGHT_AI_PROVIDER"] = "groq"
+            ai_module._post_json = lambda *a, **k: {
+                "choices": [{"message": {"content": "A chair is on your left."}}]
+            }
+            status, body = ai_module.answer({
+                "prompt": "what is ahead?",
+                "image": "data:image/jpeg;base64," + base64.b64encode(
+                    FAKE_JPEG).decode(),
+            })
+            check("a forced provider is honoured without exposing its key",
+                  status == 200 and body.get("provider") == "groq"
+                  and body.get("imageAttached") is True
+                  and "groq_fake_key_for_test_only" not in json.dumps(body),
+                  str(body))
+
+            status, body = ai_module.answer({"prompt": "   "})
+            check("an empty prompt is a client error, not a provider call",
+                  status == 400 and body == {"error": "missing_prompt"}, str(body))
+            status, body = ai_module.answer({
+                "prompt": "look", "image": "data:text/plain;base64,AAAA",
+            })
+            check("a non-image data URL is refused",
+                  status == 400 and body == {"error": "invalid_image"}, str(body))
+            status, body = ai_module.answer({
+                "prompt": "look", "image": "data:image/jpeg;base64,!!!not-base64!!!",
+            })
+            check("a corrupt image is refused rather than sent upstream",
+                  status == 400 and body == {"error": "invalid_image"}, str(body))
+            fake_png_label = base64.b64encode(FAKE_JPEG).decode()
+            status, body = ai_module.answer({
+                "prompt": "look",
+                "image": "data:image/png;base64," + fake_png_label,
+            })
+            check("a JPEG labelled as PNG is refused rather than mislabelled upstream",
+                  status == 400 and body == {"error": "invalid_image"}, str(body))
+
+            # Provider failures must never reveal the provider response body or
+            # an exception string: either can include the credential.
+            def failing_provider(url, payload, headers, timeout):
+                raise ai_module.ProviderFailure(502, "provider_failed")
+
+            ai_module._post_json = failing_provider
+            status, body = ai_module.answer({"prompt": "hello"})
+            check("a provider failure returns a generic non-secret error",
+                  status == 502 and body == {"error": "provider_failed"}, str(body))
+
+            probe = ai_module.handler.__new__(ai_module.handler)
+            probe.headers = {"Origin": "https://evil.example",
+                             "Host": "blindsight.example"}
+            check("a cross-site browser Origin is refused",
+                  probe._origin_allowed() is False)
+            probe.headers = {"Origin": "https://blindsight.example",
+                             "Host": "blindsight.example"}
+            check("the same-origin browser request is allowed",
+                  probe._origin_allowed() is True)
+            probe.headers = {"Host": "blindsight.example"}
+            check("native clients without an Origin header are allowed",
+                  probe._origin_allowed() is True)
+        finally:
+            ai_module._post_json = original_post_json
+            for name, value in saved_env.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    # The built browser bundle is the artifact users actually receive. A source
+    # check alone would miss a future Vite envPrefix or define regression.
+    dist_assets = REPO_ROOT / "dist" / "assets"
+    if dist_assets.is_dir():
+        bundles = "\n".join(p.read_text(errors="replace")
+                            for p in dist_assets.glob("*.js"))
+        check("the built browser bundle has no direct provider endpoint",
+              "generativelanguage.googleapis.com" not in bundles
+              and "api.groq.com" not in bundles)
+        check("the built browser bundle contains no provider credential",
+              re.search(r"\bAIza[0-9A-Za-z_-]{30,}\b", bundles) is None
+              and re.search(r"\bgsk_[A-Za-z0-9_-]{20,}\b", bundles) is None
+              and re.search(r"\bAQ\.[A-Za-z0-9_-]{40,}\b", bundles) is None)
+        check("the built browser bundle calls only the same-origin AI path",
+              "/api/ai" in bundles)
+
+    # ------------------------------------------------------------ front page
+    index_source = (REPO_ROOT / "index.html").read_text()
+    technical_source = (REPO_ROOT / "technical.html").read_text()
+    check("the front page uses the same external theme as the reference page",
+          '<link rel="stylesheet" href="/assets/css/style.css">' in index_source
+          and '<link rel="stylesheet" href="/assets/css/style.css">' in technical_source)
+    check("the front page is not a second, independent inline theme",
+          "<style>" not in index_source)
+    for component in ("ambient-glow-wrap", "nav-wrap", "hero-grid",
+                      "glass-panel", "docs-layout", "toc-sidebar",
+                      "doc-section", "footer-grid"):
+        check(f"the front page carries the reference '{component}' component",
+              component in index_source)
+    check("the front page has a skip link and a main landmark",
+          'class="skip" href="#main"' in index_source
+          and 'id="main"' in index_source)
+    style_source = (REPO_ROOT / "public" / "assets" / "css" / "style.css").read_text()
+    check("the shared theme has a visible keyboard focus indicator",
+          ":focus-visible" in style_source)
+    check("the shared theme respects reduced motion",
+          "prefers-reduced-motion" in style_source)
+    main_js = (REPO_ROOT / "public" / "assets" / "js" / "main.js").read_text()
+    check("the search index is page-aware, not links to absent anchors",
+          "homeItems" in main_js and "referenceItems" in main_js
+          and "data-page" in main_js)
+    check("search results are filtered to anchors that exist on this page",
+          "document.getElementById(item.href.slice(1))" in main_js)
 
     # ---------------------------------------------------------------- report
     failures = [r for r in RESULTS if not r[1].startswith("PASS")]
