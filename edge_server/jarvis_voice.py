@@ -146,9 +146,9 @@ class JarvisVoiceAssistant:
                 if self._whisper_model is None:
                     try:
                         from faster_whisper import WhisperModel
-                        print("[JarvisVoice] 🧠 Loading offline Faster-Whisper (tiny, int8)...")
+                        print("[JarvisVoice] Loading offline Faster-Whisper (tiny, int8)...")
                         self._whisper_model = WhisperModel("tiny", device="cpu", compute_type="int8")
-                        print("[JarvisVoice] ✅ Faster-Whisper ready for offline STT fallback.")
+                        print("[JarvisVoice] Faster-Whisper ready for offline STT fallback.")
                     except Exception as e:
                         print(f"[JarvisVoice] Faster-Whisper init notice: {e}")
         return self._whisper_model
@@ -863,7 +863,7 @@ class JarvisVoiceAssistant:
         if wake_detected:
             self.last_wake_time = time.time()
             self.is_active = True
-            print(f"[JarvisVoice] 🟢 Wake word detected in: '{text}'")
+            print(f"[JarvisVoice] Wake word detected in: '{text}'")
 
         # 3. Route Command via Gemini
         self.set_state(VoiceState.PROCESSING, f"Answering with Gemini: {text}")
@@ -896,7 +896,7 @@ class JarvisVoiceAssistant:
         self._stop_listener.clear()
 
         def _loop():
-            print(f"[BlindSight] 🎙️ BlindSight Internal Mic Listener active on {self.mic_name}")
+            print(f"[BlindSight] BlindSight Internal Mic Listener active on {self.mic_name}")
             print(f"[BlindSight] Standby: Say 'Hey BlindSight' to activate.")
             
             while not self._stop_listener.is_set():

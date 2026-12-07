@@ -118,14 +118,15 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
 
-        // Active hardware connection monitor (probes glasses / edge gateway)
+        // Active hardware connection monitor (fast direct probes only; full subnet sweep is user-triggered)
         viewModelScope.launch {
             while (isActive) {
-                val connected = repository.checkHardwareConnection()
+                val connected = repository.checkHardwareConnection(allowFullSubnetScan = false)
                 _uiState.value = _uiState.value.copy(
-                    isHardwareGlassesConnected = connected
+                    isHardwareGlassesConnected = connected,
+                    gatewayUrl = repository.getGatewayUrl()
                 )
-                delay(if (connected) 5000L else 3500L)
+                delay(if (connected) 5000L else 4000L)
             }
         }
 
@@ -211,14 +212,15 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
 
     fun getGatewayUrl(): String = repository.getGatewayUrl()
 
-    fun setGatewayUrl(url: String) {
+    fun setGatewayUrl(url: String, verifyNow: Boolean = true) {
         repository.setGatewayUrl(url)
         val cleanUrl = repository.getGatewayUrl()
         _uiState.value = _uiState.value.copy(gatewayUrl = cleanUrl)
         ttsHelper?.setGatewayUrl(cleanUrl)
         hapticHelper.vibrateConfirm()
+        if (!verifyNow) return
         viewModelScope.launch {
-            val connected = repository.checkHardwareConnection()
+            val connected = repository.checkHardwareConnection(allowFullSubnetScan = true)
             val finalUrl = repository.getGatewayUrl()
             _uiState.value = _uiState.value.copy(
                 isHardwareGlassesConnected = connected,
@@ -228,19 +230,19 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                 hapticHelper.vibrateConfirm()
                 speak("Smart glasses connected successfully at $finalUrl.")
             } else {
-                speak("Smart glasses address saved. Scanning hotspot network for hardware.")
+                speak("Could not reach $cleanUrl. Ensure your phone is connected to blindsight-setup Wi-Fi or tap Scan Hotspot Network.")
             }
         }
     }
 
     fun connectToDiscoveredDevice(device: NearbyDiscoveredDevice) {
         hapticHelper.vibrateConfirm()
-        setGatewayUrl(device.targetUrl)
+        setGatewayUrl(device.targetUrl, verifyNow = false)
         val announcement = "Connecting to ${device.name}..."
         _uiState.value = _uiState.value.copy(statusText = announcement)
         speak(announcement)
         viewModelScope.launch {
-            val connected = repository.checkHardwareConnection()
+            val connected = repository.checkHardwareConnection(allowFullSubnetScan = false)
             if (connected) {
                 _uiState.value = _uiState.value.copy(
                     isHardwareGlassesConnected = true,
@@ -278,7 +280,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                 hapticHelper.vibrateConfirm()
                 speak("Smart glasses found and connected at $found.")
             } else {
-                val connected = repository.checkHardwareConnection()
+                val connected = repository.checkHardwareConnection(allowFullSubnetScan = false)
                 _uiState.value = _uiState.value.copy(
                     isHardwareGlassesConnected = connected,
                     gatewayUrl = repository.getGatewayUrl()

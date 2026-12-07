@@ -128,6 +128,20 @@ class CompanionRepository(private val context: Context) {
         prefs.edit().putString("gateway_url", cleaned).apply()
     }
 
+    fun extractBaseUrl(endpoint: String): String {
+        return try {
+            val u = URL(endpoint)
+            if (u.port > 0) "${u.protocol}://${u.host}:${u.port}" else "${u.protocol}://${u.host}"
+        } catch (_: Exception) {
+            endpoint.substringBefore("/health")
+                .substringBefore("/api/health")
+                .substringBefore("/api/latest-frame")
+                .substringBefore("/latest_frame")
+                .substringBefore("/capture")
+                .trimEnd('/')
+        }
+    }
+
     fun buildCandidateEndpoints(rawInput: String): List<String> {
         val list = mutableListOf<String>()
         val cleaned = rawInput.trim().trimEnd('/')
@@ -273,11 +287,7 @@ class CompanionRepository(private val context: Context) {
             val results = jobs.awaitAll()
             val found = results.firstOrNull { it != null }
             if (found != null) {
-                val base = if (found.contains(":5000")) {
-                    found.substringBefore("/health")
-                } else {
-                    found.substringBefore("/capture")
-                }
+                val base = extractBaseUrl(found)
                 setGatewayUrl(base)
                 addDiscoveredDevice(
                     com.example.data.model.NearbyDiscoveredDevice(
@@ -294,8 +304,8 @@ class CompanionRepository(private val context: Context) {
         return@withContext null
     }
 
-    suspend fun checkHardwareConnection(): Boolean = withContext(Dispatchers.IO) {
-        val candidates = mutableListOf<String>()
+    suspend fun checkHardwareConnection(allowFullSubnetScan: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        val candidates = LinkedHashSet<String>()
         val saved = getGatewayUrl()
         if (saved.isNotBlank()) {
             candidates.addAll(buildCandidateEndpoints(saved))
@@ -305,31 +315,47 @@ class CompanionRepository(private val context: Context) {
         candidates.add("http://192.168.4.1/")
         candidates.add("http://192.168.4.1:5000")
         candidates.add("http://192.168.4.2/capture")
+        candidates.add("http://blindsight.local:5000/health")
 
-        for (endpoint in candidates) {
-            try {
-                val url = URL(endpoint)
-                val conn = url.openConnection() as HttpURLConnection
-                conn.requestMethod = "GET"
-                conn.connectTimeout = 1500
-                conn.readTimeout = 1500
-                conn.setRequestProperty("User-Agent", "BlindSight-Android/1.0.0")
+        // Probe priority candidates in parallel so unreachable IPs don't stall for 15+ seconds
+        val probeJobs = candidates.take(12).map { endpoint ->
+            async {
                 try {
-                    val code = conn.responseCode
-                    if (code in 200..399) {
-                        _telemetry.value = _telemetry.value.copy(isHardwareConnected = true)
-                        return@withContext true
+                    val url = URL(endpoint)
+                    val conn = url.openConnection() as HttpURLConnection
+                    conn.requestMethod = "GET"
+                    conn.connectTimeout = 900
+                    conn.readTimeout = 900
+                    conn.setRequestProperty("User-Agent", "BlindSight-Android/1.0.0")
+                    try {
+                        val code = conn.responseCode
+                        if (code in 200..399) {
+                            return@async endpoint
+                        }
+                    } finally {
+                        conn.disconnect()
                     }
-                } finally {
-                    conn.disconnect()
-                }
-            } catch (_: Exception) {}
+                } catch (_: Exception) {}
+                null
+            }
         }
 
-        // If direct candidate checks failed, attempt automatic hotspot discovery
-        val discovered = autoDiscoverGlasses()
-        if (discovered != null) {
+        val workingEndpoint = probeJobs.awaitAll().firstOrNull { it != null }
+        if (workingEndpoint != null) {
+            val base = extractBaseUrl(workingEndpoint)
+            if (base.isNotBlank() && base != saved) {
+                setGatewayUrl(base)
+            }
+            _telemetry.value = _telemetry.value.copy(isHardwareConnected = true)
             return@withContext true
+        }
+
+        // Reserve full subnet sweep for explicit user scan / manual reconnect to avoid background socket exhaustion
+        if (allowFullSubnetScan) {
+            val discovered = autoDiscoverGlasses()
+            if (discovered != null) {
+                return@withContext true
+            }
         }
 
         _telemetry.value = _telemetry.value.copy(isHardwareConnected = false)
@@ -337,7 +363,7 @@ class CompanionRepository(private val context: Context) {
     }
 
     suspend fun fetchLatestHardwareFrame(): ByteArray? = withContext(Dispatchers.IO) {
-        val candidates = mutableListOf<String>()
+        val candidates = LinkedHashSet<String>()
         val baseEndpoints = buildCandidateEndpoints(getGatewayUrl())
         // For image frames, prioritize image-returning endpoints (/api/latest-frame, /capture, etc.)
         for (ep in baseEndpoints) {
@@ -355,8 +381,8 @@ class CompanionRepository(private val context: Context) {
                 val url = URL(endpoint)
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "GET"
-                conn.connectTimeout = 2500
-                conn.readTimeout = 3500
+                conn.connectTimeout = 1500
+                conn.readTimeout = 2500
                 conn.setRequestProperty("User-Agent", "BlindSight-Android/1.0.0")
                 try {
                     if (conn.responseCode == 200) {

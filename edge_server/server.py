@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import base64
+import json
 import os
 import sys
 import time
@@ -333,15 +334,29 @@ def analyse_frame():
         last_frame_timestamp = time.time()
 
         # Run local YOLOv8n ONNX inference if model is available
-        instruction = "Path ahead appears clear."
-        detections = []
-        if vision_ai is not None:
-            model_path = vision_ai.get_model_path()
-            if model_path:
-                stats = {}
-                detections = vision_ai.run_inference(latest_path, model_path, stats)
-                instruction = vision_ai.generate_sentence(detections)
-                last_vision_description = instruction
+        if vision_ai is None:
+            last_vision_description = "Caution: Vision module unavailable."
+            return jsonify({
+                "success": False,
+                "instruction": "Caution: Vision module unavailable. Proceed carefully.",
+                "detections": 0,
+                "audio_url": "/audio/careful.wav"
+            })
+
+        model_path = vision_ai.get_model_path()
+        if not model_path:
+            last_vision_description = "Caution: Vision model not found."
+            return jsonify({
+                "success": False,
+                "instruction": "Caution: Vision model not found. Proceed carefully.",
+                "detections": 0,
+                "audio_url": "/audio/careful.wav"
+            })
+
+        stats = {}
+        detections = vision_ai.run_inference(latest_path, model_path, stats)
+        instruction = vision_ai.generate_sentence(detections)
+        last_vision_description = instruction
 
         audio_file = "/audio/clear.wav"
         ins_lower = instruction.lower()
@@ -362,12 +377,12 @@ def analyse_frame():
         })
     except Exception as e:
         print(f"Vision inference error: {e}")
-        last_vision_description = "Path ahead appears clear."
+        last_vision_description = "Caution: Vision sensor error. Proceed carefully."
         return jsonify({
-            "success": True,
-            "instruction": "Path ahead appears clear.",
+            "success": False,
+            "instruction": "Caution: Vision sensor error. Proceed carefully.",
             "detections": 0,
-            "audio_url": "/audio/clear.wav"
+            "audio_url": "/audio/careful.wav"
         })
 
 
@@ -425,6 +440,6 @@ if __name__ == "__main__":
     port = int(os.getenv("PORT", "5000"))
     print(f"Starting BlindSight AI Gateway on http://0.0.0.0:{port}")
     if jarvis_assistant is not None and jarvis_assistant.mic_available:
-        print(f"[Server] 🎙️ Internal microphone listener active on {jarvis_assistant.mic_name}. Wake word: 'Hey BlindSight'")
+        print(f"[Server] Internal microphone listener active on {jarvis_assistant.mic_name}. Wake word: 'Hey BlindSight'")
         jarvis_assistant.start_background_mic_listener()
     app.run(host="0.0.0.0", port=port, debug=False)

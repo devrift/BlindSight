@@ -188,6 +188,18 @@ class TtsHelper(
         currentOnDone = null
     }
 
+    private fun hasValidatedInternet(): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return true
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     fun speak(text: String, onDone: (() -> Unit)? = null) {
         stop()
         if (text.isBlank()) {
@@ -205,6 +217,14 @@ class TtsHelper(
             .replace(Regex("[*#_`~\\[\\]()]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+
+        // Fast offline fallback when connected to an internet-less AP (e.g. blindsight-setup)
+        if (!hasValidatedInternet()) {
+            Handler(Looper.getMainLooper()).post {
+                speakOnDevice(cleanText)
+            }
+            return
+        }
 
         // 1 Single Professional, Easy-to-Understand Neural Voice per Supported Language (Locked consistent accent)
         val voiceParam = when (currentLanguage) {
@@ -247,7 +267,7 @@ class TtsHelper(
                         speakOnDevice(cleanText)
                     }
                 }
-                mainHandler.postDelayed(fallbackRunnable, 3800L)
+                mainHandler.postDelayed(fallbackRunnable, 2500L)
 
                 player.setOnPreparedListener { mp ->
                     mainHandler.removeCallbacks(fallbackRunnable)
