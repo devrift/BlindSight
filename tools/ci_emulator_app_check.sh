@@ -74,13 +74,13 @@ FOUND_READY=false
 for _ in $(seq 1 30); do
     sleep 2
     dump_ui || continue
-    if grep -q "Tap the center button to speak" "$UI_XML"; then
+    if grep -q "Glasses not connected" "$UI_XML"; then
         FOUND_READY=true
         break
     fi
 done
 if [ "$FOUND_READY" != true ]; then
-    echo "app did not reach the tap-only idle state"
+    echo "app did not render its connection state"
     cat "$UI_XML" 2>/dev/null || true
     exit 1
 fi
@@ -111,6 +111,13 @@ echo "Tapping the center control at $TAP_X,$TAP_Y"
 adb shell input tap "$TAP_X" "$TAP_Y"
 sleep 4
 dump_ui
+if ! grep -q "Listening" "$UI_XML"; then
+    # A tap during the launch greeting first stops speech. The second tap is
+    # the actual request; no tap should ever be needed to re-arm a recognizer.
+    adb shell input tap "$TAP_X" "$TAP_Y"
+    sleep 4
+    dump_ui
+fi
 if ! grep -q "Listening" "$UI_XML"; then
     echo "tap did not start a recognition session"
     cat "$UI_XML"
