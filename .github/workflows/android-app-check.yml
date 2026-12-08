@@ -9,7 +9,7 @@ on:
       expect_compatible:
         description: "The candidate must install over the published APK"
         type: boolean
-        default: false
+        default: true
       baseline_url:
         description: "Published APK to install first"
         type: string
@@ -21,6 +21,20 @@ on:
       - ".github/workflows/android-app-check.yml"
       - "tools/ci_emulator_app_check.sh"
       - "tools/ci_ui_find.py"
+      - "tools/check_hosted_vision.py"
+      - "tools/fixtures/vision-test.jpg"
+  # Re-run the same real install/camera checks against production after the
+  # main deployment has picked up the merged server and app.
+  push:
+    branches: ["main"]
+    paths:
+      - "app/**"
+      - "api/**"
+      - ".github/workflows/android-app-check.yml"
+      - "tools/ci_emulator_app_check.sh"
+      - "tools/ci_ui_find.py"
+      - "tools/check_hosted_vision.py"
+      - "tools/fixtures/vision-test.jpg"
 
 permissions:
   contents: read
@@ -82,6 +96,16 @@ jobs:
           if [ -z "$URL" ]; then URL="https://blindsightai.vercel.app"; fi
           echo "Testing camera vision against $URL"
           echo "base=$URL" >> "$GITHUB_OUTPUT"
+          for _ in $(seq 1 18); do
+            if curl -fsS --max-time 10 "$URL/api/ai" 2>/dev/null | grep -q '"vision":true'; then
+              echo "Vision endpoint is healthy"
+              break
+            fi
+            sleep 10
+          done
+
+      - name: Verify the deployed vision endpoint with a real JPEG
+        run: python3 tools/check_hosted_vision.py "${{ steps.preview.outputs.base }}/api/ai"
 
       - name: Build candidate APK
         run: |
@@ -107,7 +131,11 @@ jobs:
       - name: Install, upgrade, launch and exercise the app
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          EXPECT_COMPATIBLE: ${{ inputs.expect_compatible }}
+          # The published baseline is now signed by the stable key. Pull
+          # requests and main-branch checks both prove the real in-place
+          # upgrade path; workflow_dispatch can opt out when testing the old
+          # one-time signing-key transition.
+          EXPECT_COMPATIBLE: ${{ github.event_name == 'workflow_dispatch' && inputs.expect_compatible || 'true' }}
         with:
           api-level: 34
           target: default
