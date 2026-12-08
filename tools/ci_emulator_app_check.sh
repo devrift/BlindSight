@@ -139,6 +139,37 @@ if grep -Eq "Listening… Speak your question|Processing your words" "$UI_XML"; 
 fi
 echo "microphone returned to idle and stayed idle"
 
+# Camera: double-tap the same center control and require a real, hosted
+# vision answer for the frame captured by the emulator. This is deliberately
+# after the tap-only test so a camera response cannot hide an always-on mic.
+adb shell input tap "$TAP_X" "$TAP_Y"
+sleep 0.12
+adb shell input tap "$TAP_X" "$TAP_Y"
+VISION_RESULT=""
+for _ in $(seq 1 35); do
+    sleep 2
+    dump_ui || continue
+    if grep -q "Could not analyze the camera view" "$UI_XML"; then
+        VISION_RESULT="failed"
+        break
+    fi
+    if grep -q "Using your mobile back camera: " "$UI_XML"; then
+        VISION_RESULT="answered"
+        break
+    fi
+    if grep -q "Smart glasses and mobile camera are not connected" "$UI_XML"; then
+        VISION_RESULT="no_camera"
+        break
+    fi
+done
+if [ "$VISION_RESULT" != answered ]; then
+    echo "camera analysis did not produce a hosted vision answer ($VISION_RESULT)"
+    cat "$UI_XML" 2>/dev/null || true
+    adb logcat -d -s CompanionRepository:W CameraHelper:W AndroidRuntime:E | tail -120 || true
+    exit 1
+fi
+echo "camera frame received a hosted vision answer"
+
 CRASH_LOG="$(adb logcat -d -s AndroidRuntime:E)"
 if grep -q "FATAL EXCEPTION" <<<"$CRASH_LOG"; then
     echo "app crashed during the UI check"
