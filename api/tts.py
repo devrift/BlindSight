@@ -75,11 +75,17 @@ class handler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps({'status': 'BlindSight Edge-TTS active'}).encode('utf-8'))
                 return
 
+            if not HAS_EDGE:
+                self._send_error(503, "edge-tts unavailable")
+                return
+
             selected_voice = self._resolve_voice(voice, lang)
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
-            audio = loop.run_until_complete(self._generate_audio(text, selected_voice))
-            loop.close()
+            try:
+                audio = loop.run_until_complete(self._generate_audio(text, selected_voice))
+            finally:
+                loop.close()
 
             if audio:
                 self._send_audio(audio)
@@ -125,11 +131,17 @@ class handler(BaseHTTPRequestHandler):
                 self._send_error(400, "Missing 'text' parameter")
                 return
 
+            if not HAS_EDGE:
+                self._send_error(503, "edge-tts unavailable")
+                return
+
             selected_voice = self._resolve_voice(voice, lang)
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
-            audio = loop.run_until_complete(self._generate_audio(text, selected_voice))
-            loop.close()
+            try:
+                audio = loop.run_until_complete(self._generate_audio(text, selected_voice))
+            finally:
+                loop.close()
 
             if audio:
                 self._send_audio(audio)

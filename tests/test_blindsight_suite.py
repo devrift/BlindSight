@@ -52,6 +52,27 @@ class TestBlindSightEdgeServer(unittest.TestCase):
         self.assertEqual(latest.data[:2], b"\xff\xd8")
         latest.close()
 
+        # Corrupt frame upload must be rejected (400) without clobbering latest.jpg
+        bad = self.client.post("/api/upload-frame", data=b"not-a-jpeg-" * 30)
+        self.assertEqual(bad.status_code, 400)
+        self.assertFalse(bad.get_json()["ok"])
+
+    def test_chat_attaches_uploaded_image_for_general_prompts(self):
+        import base64
+        fake_jpeg = b"\xff\xd8\xff\xe0" + (b"\x00" * 240) + b"\xff\xd9"
+        resp = self.client.post(
+            "/api/chat",
+            json={
+                "prompt": "what color is this bottle?",
+                "image": base64.b64encode(fake_jpeg).decode("ascii"),
+                "lang": "en",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.get_json()
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["image_attached"])
+
     def test_jarvis_word_boundaries(self):
         assistant = jarvis_voice.jarvis_assistant
         self.assertIsNotNone(assistant)

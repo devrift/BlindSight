@@ -15,6 +15,8 @@ import base64
 import json
 import os
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -42,11 +44,44 @@ try:
 except ImportError:
     vision_ai = None
 
+# Import offline Piper / espeak fallback TTS
+try:
+    import voice_ai
+except ImportError:
+    voice_ai = None
+
 app = Flask(__name__)
 
-# System state
+# Thread-safe system state
+_state_lock = threading.Lock()
 last_vision_description = "Path ahead appears clear."
 last_frame_timestamp = 0.0
+
+
+def _is_valid_image_bytes(data: bytes) -> bool:
+    """Validate that payload has a non-empty JPEG (SOI 0xFF 0xD8) or PNG header."""
+    if not data or len(data) < 200:
+        return False
+    return (data[:2] == b"\xff\xd8") or (data[:4] == b"\x89PNG")
+
+
+def _write_latest_frame(image_bytes: bytes) -> bool:
+    """Atomically write latest.jpg so concurrent readers never see torn frames."""
+    if not _is_valid_image_bytes(image_bytes):
+        return False
+    latest_path = RUNTIME_DIR / "latest.jpg"
+    fd, tmp_name = tempfile.mkstemp(prefix="latest_", suffix=".tmp", dir=str(RUNTIME_DIR))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(image_bytes)
+        os.replace(tmp_name, latest_path)
+        return True
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except Exception:
+            pass
+        return False
 
 
 @app.after_request
@@ -67,20 +102,23 @@ def health():
     mic_name = jarvis_assistant.mic_name if jarvis_assistant else "None"
     wake_words = jarvis_assistant.wake_words if jarvis_assistant else []
 
+    has_groq = bool(os.getenv("GROQ_API_KEY", "").strip())
+    has_gemini = bool(os.getenv("GEMINI_API_KEY", "").strip())
     return jsonify({
         "status": "healthy",
         "service": "BlindSight Open.Jarvis Local Edge Gateway",
         "voice_engine": "Open.Jarvis Audio Assistant",
-        "tier1_edge_reflex": "ready" if yolo_model else "model_missing",
+        "tier1_edge_reflex": "ready" if yolo_model else "cloud_vision_fallback",
         "tier2_voice_ai": "ready" if jarvis_assistant else "not_loaded",
         "wake_words": wake_words,
         "hardware_mic": mic_name,
         "mic_available": jarvis_assistant.mic_available if jarvis_assistant else False,
-        "llm_brain": "Google Gemini 2.5 Flash Lite (Multimodal Vision + Voice)" if os.getenv("GEMINI_API_KEY") else "Local Intent Router / Ollama",
-        "gemini_active": bool(os.getenv("GEMINI_API_KEY")),
-        "stt": "Google STT / speech_recognition (free, no key)",
-        "tts": "Microsoft Edge Neural TTS (en-GB-RyanNeural / hi-IN-SwaraNeural)",
-        "cost": "₹0 / permanent free",
+        "llm_brain": "Groq (gpt-oss-120b / qwen3.8-27b) + Gemini 3.5 Flash Lite" if (has_groq or has_gemini) else "Local Intent Router / Ollama",
+        "groq_active": has_groq,
+        "gemini_active": has_gemini,
+        "stt": "Groq Whisper v3 Turbo / Google STT / Faster-Whisper",
+        "tts": "Microsoft Edge Neural TTS / Piper / espeak-ng",
+        "cost": "free",
     })
 
 
@@ -104,10 +142,9 @@ def api_voice():
             if "," in cam_header:
                 cam_header = cam_header.split(",", 1)[1]
             img_bytes = base64.b64decode(cam_header)
-            if len(img_bytes) > 200:
-                with open(RUNTIME_DIR / "latest.jpg", "wb") as f:
-                    f.write(img_bytes)
-                last_frame_timestamp = time.time()
+            if _write_latest_frame(img_bytes):
+                with _state_lock:
+                    last_frame_timestamp = time.time()
         except Exception as e:
             print(f"Notice: companion camera frame decode: {e}")
 
@@ -154,11 +191,9 @@ def api_upload_frame():
     else:
         image_bytes = request.get_data()
 
-    if image_bytes and len(image_bytes) > 100:
-        latest_file = RUNTIME_DIR / "latest.jpg"
-        with open(latest_file, "wb") as f:
-            f.write(image_bytes)
-        last_frame_timestamp = time.time()
+    if _write_latest_frame(image_bytes):
+        with _state_lock:
+            last_frame_timestamp = time.time()
         return jsonify(ok=True, message="Frame stored successfully")
 
     return jsonify(ok=False, error="Invalid image data"), 400
@@ -187,10 +222,9 @@ def api_chat():
             image_b64 = image_b64.split(",", 1)[1]
         try:
             raw_img = base64.b64decode(image_b64)
-            if len(raw_img) > 100:
-                with open(latest_file, "wb") as f:
-                    f.write(raw_img)
-                last_frame_timestamp = time.time()
+            if _write_latest_frame(raw_img):
+                with _state_lock:
+                    last_frame_timestamp = time.time()
                 has_uploaded_image = True
         except Exception as e:
             print(f"[api_chat] Image base64 decode notice: {e}")
@@ -217,8 +251,8 @@ def api_chat():
     is_fresh_frame = (time.time() - last_frame_timestamp < 60.0)
     vision_ctx = last_vision_description if is_fresh_frame else ""
 
-    # Attach frame ONLY when query asks to see or user uploaded an image without text
-    if is_scene_query or (has_uploaded_image and not prompt):
+    # Attach frame when query asks to see OR whenever user explicitly uploaded an image
+    if is_scene_query or has_uploaded_image:
         frame_to_use = latest_file if (has_uploaded_image or is_fresh_frame) else None
     else:
         frame_to_use = None
@@ -261,7 +295,13 @@ def api_tts():
 
     if jarvis_assistant is not None:
         audio_bytes = jarvis_assistant.text_to_speech(text, lang=lang, voice_override=voice)
-        return Response(audio_bytes, mimetype="audio/mpeg")
+        if audio_bytes:
+            return Response(audio_bytes, mimetype="audio/mpeg")
+
+    if voice_ai is not None:
+        wav_bytes = voice_ai.text_to_speech(text, language=lang[:2].lower() if lang else "en")
+        if wav_bytes:
+            return Response(wav_bytes, mimetype="audio/wav")
 
     return jsonify(error="TTS unavailable"), 500
 
@@ -324,60 +364,92 @@ def analyse_frame():
         else:
             image_data = raw
 
-    if not image_data or len(image_data) < 200:
-        return jsonify(error="Empty image payload"), 400
+    if not _is_valid_image_bytes(image_data):
+        with _state_lock:
+            last_vision_description = "Caution: Invalid camera image payload."
+        return jsonify({
+            "success": False,
+            "instruction": "Caution: Invalid camera image payload. Proceed carefully.",
+            "detections": 0,
+            "audio_url": "/audio/careful.wav"
+        })
 
     latest_path = RUNTIME_DIR / "latest.jpg"
     try:
-        with open(latest_path, "wb") as f:
-            f.write(image_data)
-        last_frame_timestamp = time.time()
+        _write_latest_frame(image_data)
+        with _state_lock:
+            last_frame_timestamp = time.time()
 
-        # Run local YOLOv8n ONNX inference if model is available
-        if vision_ai is None:
-            last_vision_description = "Caution: Vision module unavailable."
+        model_path = vision_ai.get_model_path() if vision_ai is not None else None
+        if model_path is not None and vision_ai is not None:
+            stats = {}
+            detections = vision_ai.run_inference(latest_path, model_path, stats)
+            orig_w, orig_h = 320.0, 240.0
+            img_dim = str(stats.get("image", ""))
+            if "x" in img_dim:
+                try:
+                    w_str, h_str = img_dim.split("x", 1)
+                    orig_w, orig_h = float(w_str), float(h_str)
+                except ValueError:
+                    pass
+            instruction = vision_ai.generate_sentence(detections, orig_w=orig_w, orig_h=orig_h)
+            with _state_lock:
+                last_vision_description = instruction
+
+            ins_lower = instruction.lower()
+            if "all paths obstructed" in ins_lower or (ins_lower.startswith("warning:") and "path clear on your" not in ins_lower):
+                audio_file = "/audio/stop.wav"
+            elif "path clear on your right" in ins_lower:
+                audio_file = "/audio/right.wav"
+            elif "path clear on your left" in ins_lower:
+                audio_file = "/audio/left.wav"
+            elif ins_lower.startswith("caution:") or ins_lower.startswith("warning:"):
+                audio_file = "/audio/careful.wav"
+            else:
+                audio_file = "/audio/clear.wav"
+
             return jsonify({
-                "success": False,
-                "instruction": "Caution: Vision module unavailable. Proceed carefully.",
-                "detections": 0,
-                "audio_url": "/audio/careful.wav"
+                "success": True,
+                "instruction": instruction,
+                "detections": len(detections),
+                "audio_url": audio_file
             })
 
-        model_path = vision_ai.get_model_path()
-        if not model_path:
+        # Fallback to cloud vision (Groq qwen3.8-27b / Gemini 3.5 Flash Lite) if local ONNX weights are absent
+        if jarvis_assistant is not None:
+            cloud_desc = (
+                jarvis_assistant.query_groq_vision("Describe obstacles and whether path ahead is clear or blocked.", latest_path)
+                or jarvis_assistant.query_gemini("Describe obstacles and whether path ahead is clear or blocked.", image_path=latest_path, is_vision_query=True)
+            )
+            if cloud_desc:
+                with _state_lock:
+                    last_vision_description = cloud_desc
+                low_desc = cloud_desc.lower()
+                if "blocked" in low_desc or "stop" in low_desc:
+                    audio_file = "/audio/stop.wav"
+                elif "caution" in low_desc or "careful" in low_desc or "warning" in low_desc:
+                    audio_file = "/audio/careful.wav"
+                else:
+                    audio_file = "/audio/clear.wav"
+                return jsonify({
+                    "success": True,
+                    "instruction": cloud_desc,
+                    "detections": 0,
+                    "audio_url": audio_file
+                })
+
+        with _state_lock:
             last_vision_description = "Caution: Vision model not found."
-            return jsonify({
-                "success": False,
-                "instruction": "Caution: Vision model not found. Proceed carefully.",
-                "detections": 0,
-                "audio_url": "/audio/careful.wav"
-            })
-
-        stats = {}
-        detections = vision_ai.run_inference(latest_path, model_path, stats)
-        instruction = vision_ai.generate_sentence(detections)
-        last_vision_description = instruction
-
-        audio_file = "/audio/clear.wav"
-        ins_lower = instruction.lower()
-        if "stop" in ins_lower or "danger" in ins_lower or "critical" in ins_lower:
-            audio_file = "/audio/stop.wav"
-        elif "left" in ins_lower:
-            audio_file = "/audio/left.wav"
-        elif "right" in ins_lower:
-            audio_file = "/audio/right.wav"
-        elif "careful" in ins_lower or "caution" in ins_lower:
-            audio_file = "/audio/careful.wav"
-
         return jsonify({
-            "success": True,
-            "instruction": instruction,
-            "detections": len(detections),
-            "audio_url": audio_file
+            "success": False,
+            "instruction": "Caution: Vision model not found. Proceed carefully.",
+            "detections": 0,
+            "audio_url": "/audio/careful.wav"
         })
     except Exception as e:
         print(f"Vision inference error: {e}")
-        last_vision_description = "Caution: Vision sensor error. Proceed carefully."
+        with _state_lock:
+            last_vision_description = "Caution: Vision sensor error. Proceed carefully."
         return jsonify({
             "success": False,
             "instruction": "Caution: Vision sensor error. Proceed carefully.",
