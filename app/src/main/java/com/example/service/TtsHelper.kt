@@ -79,9 +79,9 @@ class TtsHelper(
                 Log.w(tag, "Failed to set audio attributes: ${e.message}")
             }
 
-            // Natural, warm human cadence (never high-pitched or robotic)
-            tts?.setSpeechRate(0.96f)
-            tts?.setPitch(0.98f)
+            // Natural, brisk conversational cadence (1.15x speed, natural pitch)
+            tts?.setSpeechRate(1.15f)
+            tts?.setPitch(1.0f)
 
             setLanguage(currentLanguage)
 
@@ -137,7 +137,12 @@ class TtsHelper(
             val langCode = locale.language
 
             val matchingVoices = voices.filter { voice ->
-                voice.locale.language.equals(langCode, ignoreCase = true)
+                if (langCode.equals("en", ignoreCase = true)) {
+                    voice.locale.language.equals("en", ignoreCase = true) &&
+                        (voice.locale.country.equals("US", ignoreCase = true) || voice.locale.country.isEmpty())
+                } else {
+                    voice.locale.language.equals(langCode, ignoreCase = true)
+                }
             }
 
             if (matchingVoices.isEmpty()) return
@@ -183,6 +188,18 @@ class TtsHelper(
         currentOnDone = null
     }
 
+    private fun hasValidatedInternet(): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return true
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     fun speak(text: String, onDone: (() -> Unit)? = null) {
         stop()
         if (text.isBlank()) {
@@ -201,15 +218,20 @@ class TtsHelper(
             .replace(Regex("\\s+"), " ")
             .trim()
 
-        // 1 Single Professional, Easy-to-Understand Neural Voice per Language
+        // Fast offline fallback when connected to an internet-less AP (e.g. blindsight-setup)
+        if (!hasValidatedInternet()) {
+            Handler(Looper.getMainLooper()).post {
+                speakOnDevice(cleanText)
+            }
+            return
+        }
+
+        // 1 Single Professional, Easy-to-Understand Neural Voice per Supported Language (Locked consistent accent)
         val voiceParam = when (currentLanguage) {
             SupportedLanguage.HINDI -> "hi-IN-SwaraNeural"
+            SupportedLanguage.PUNJABI -> "pa-IN-OjasNeural"
             SupportedLanguage.BENGALI -> "bn-IN-TanishaaNeural"
-            SupportedLanguage.TAMIL -> "ta-IN-PallaviNeural"
-            SupportedLanguage.TELUGU -> "te-IN-ShrutiNeural"
-            SupportedLanguage.SPANISH -> "es-ES-AlvaroNeural"
-            SupportedLanguage.FRENCH -> "fr-FR-HenriNeural"
-            else -> "en-US-AriaNeural"
+            SupportedLanguage.ENGLISH -> "en-US-AriaNeural"
         }
         val langParam = currentLanguage.code.split("-").first().lowercase()
 
@@ -245,7 +267,7 @@ class TtsHelper(
                         speakOnDevice(cleanText)
                     }
                 }
-                mainHandler.postDelayed(fallbackRunnable, 3800L)
+                mainHandler.postDelayed(fallbackRunnable, 2500L)
 
                 player.setOnPreparedListener { mp ->
                     mainHandler.removeCallbacks(fallbackRunnable)

@@ -75,37 +75,12 @@ void sendPhoto() {
     p.magic=MAGIC; p.imageId=imageId; p.index=i; p.count=count; p.bytes=n;
     memcpy(p.data, fb->buf + offset, n); p.checksum=checksum16(p.data,n);
     // Two sends reduce loss; receiver ignores duplicate numbered chunks.
-    // Two sends reduce loss; the receiver ignores duplicate numbered chunks.
     for (int attempt = 0; attempt < 2; attempt++) {
       if (esp_now_send(MAIN_ESP_MAC, (uint8_t*)&p, sizeof(p)) != ESP_OK) {
         Serial.printf("esp_now_send failed for chunk %u\n", i);
       }
       delay(4);
     }
-  }
-  uint16_t count = (fb->len + CHUNK - 1) / CHUNK;
-  if (count == 0 || count > 300) {
-    Serial.println("JPEG too large");
-    esp_camera_fb_return(fb);
-    return;
-  }
-  Serial.printf("Sending JPEG: %u bytes, %u packets\n", fb->len, count);
-  for (uint16_t i = 0; i < count; i++) {
-    ImagePacket p = {};
-    size_t offset = i * CHUNK;
-    size_t n = min((size_t)CHUNK, fb->len - offset);
-    p.magic = MAGIC;
-    p.imageId = imageId;
-    p.index = i;
-    p.count = count;
-    p.bytes = n;
-    memcpy(p.data, fb->buf + offset, n);
-    p.checksum = checksum16(p.data, n);
-    // Two sends reduce packet loss; receiver ignores duplicate numbered chunks.
-    esp_now_send(MAIN_ESP_MAC, (uint8_t *)&p, sizeof(p));
-    delay(4);
-    esp_now_send(MAIN_ESP_MAC, (uint8_t *)&p, sizeof(p));
-    delay(4);
   }
   imageId++;
   esp_camera_fb_return(fb);
@@ -123,4 +98,11 @@ void setup() {
   if (esp_now_init()!=ESP_OK) { Serial.println("ESP-NOW init failed"); while(true) delay(1000); }
   esp_now_peer_info_t peer = {}; memcpy(peer.peer_addr,MAIN_ESP_MAC,6); peer.channel=0; peer.encrypt=false;
   if (esp_now_add_peer(&peer)!=ESP_OK) { Serial.println("Peer add failed"); while(true) delay(1000); }
+}
+
+void loop() {
+  if (millis() - lastCapture > CAPTURE_EVERY_MS) {
+    lastCapture = millis();
+    sendPhoto();
+  }
 }

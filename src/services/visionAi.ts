@@ -53,12 +53,25 @@ export class VisionAiService {
   }
 
   /**
+   * Describes visual scene using Gemini multimodal vision with Groq fallback
+   */
+  static async describeScene(imageDataUrl: string, langCode: LanguageCode, customPrompt?: string): Promise<string | null> {
+    const prompt = customPrompt || (langCode === 'hi'
+      ? 'आगे क्या दिख रहा है? बाधाओं और रास्ते का स्पष्ट 1-2 वाक्यों में वर्णन करें।'
+      : 'Describe what is directly in front of the user in 1-2 clear, spatial sentences focusing on immediate obstacles, ground level, and clear walking paths.');
+    const geminiReply = await this.queryGeminiDirect(prompt, imageDataUrl, langCode, true);
+    if (geminiReply) return geminiReply;
+    return await this.queryGroqDirect(prompt, langCode, imageDataUrl);
+  }
+
+  /**
    * Directly queries Groq ultra-fast 120B parameter model
    */
   static async queryGroqDirect(prompt: string, langCode: LanguageCode, imageDataUrl?: string | null): Promise<string | null> {
     const key = this.getGroqApiKey();
     if (!key) return null;
 
+<<<<<<< HEAD
     const sysPrompt = langCode === 'hi'
       ? `आप ब्लाइंडसाइट हैं — दृष्टिबाधित उपयोगकर्ता के लिए एक तेज़, स्मार्ट और व्यावहारिक वॉइस गाइड।
 नियम:
@@ -72,12 +85,49 @@ Rules:
 2. If asked to navigate or go somewhere, respond with: "NAVIGATE_TO: <Destination Name>" so the system opens Google Maps.
 3. If asked about surroundings, use immediate directional anchors (e.g., "Ahead on your right", "Crosswalk 10 steps forward").
 4. Never use markdown, bullet points, asterisks, or clock faces.`;
+=======
+    const langName = langCode === 'hi' ? 'Hindi' : langCode === 'pa' ? 'Punjabi' : langCode === 'bn' ? 'Bengali' : 'English';
+    const sysPrompt = `You are BlindSight, a warm, observant, and dependable visual guide for a visually impaired user.
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
 
-    const models = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
+LANGUAGE CONSISTENCY & RECOVERY:
+- The user's active session language is strictly: ${langName}.
+- ALWAYS respond strictly in ${langName}.
+- NEVER translate or switch languages when user input is quiet, whispered, or muffled.
+- If user input is muffled, completely ambiguous, or incomprehensible, say strictly:
+  ${langCode === 'hi' ? '"माफ़ कीजिए, समझ नहीं आया। क्या आप दोबारा बोल सकते हैं?"' : '"Sorry, I\'m not clear. Can you speak again?"'}
+- Speak at a natural, lively conversational speed.
+- Never lecture the user about language rules or list supported languages.
+- Keep observations clear, spatial, and conversational. Describe immediate surroundings, distances, and visible text naturally.
+- Absolutely no robotic lists, bullets, markdown asterisks, or emojis.
+
+APP CONTROL COMMAND TOKENS:
+Append actions cleanly when requested:
+- Pause playback and enter standby: [ACTION:PAUSE]
+- Resume active conversation: [ACTION:RESUME]
+- Open settings: [ACTION:GO_TO_SETTINGS]
+- Return to home: [ACTION:GO_TO_HOME]
+- Toggle flashlight: [ACTION:TORCH_ON] / [ACTION:TORCH_OFF]
+- Switch lens: [ACTION:SWITCH_CAMERA]
+- Read text: [ACTION:READ_TEXT]
+- Walking navigation: [ACTION:NAVIGATE <destination>]
+- Set Alarm: [ACTION:SET_ALARM:hour:minute:label]
+- Set Timer: [ACTION:SET_TIMER:seconds:label]
+- Make Call: [ACTION:CALL:number_or_name]
+- Set Reminder: [ACTION:SET_REMINDER:text]
+- Open App: [ACTION:OPEN_APP:name]`;
+
+    const models = imageDataUrl
+      ? ['qwen/qwen3.8-27b']
+      : ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
     for (const model of models) {
       try {
         const ctrl = new AbortController();
+<<<<<<< HEAD
         const timeout = setTimeout(() => ctrl.abort(), 6000);
+=======
+        const timeout = setTimeout(() => ctrl.abort(), 12000);
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
 
         let messages: any[];
         if (imageDataUrl && model === 'qwen/qwen3.8-27b') {
@@ -110,14 +160,23 @@ Rules:
             model,
             messages,
             temperature: 0.2,
+<<<<<<< HEAD
             max_tokens: 40
+=======
+            max_tokens: 180
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
           }),
           signal: ctrl.signal
         });
         clearTimeout(timeout);
         if (res.ok) {
           const data = await res.json();
+<<<<<<< HEAD
           const content = data?.choices?.[0]?.message?.content?.trim();
+=======
+          const rawContent = data?.choices?.[0]?.message?.content || '';
+          const content = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
           const latency = Math.round(performance.now() - t0);
           if (content) {
             ReflexService.recordCapture(latency, imageDataUrl ? Math.round(imageDataUrl.length * 0.75) : 800, 30, `Groq ${model}`);
@@ -188,8 +247,10 @@ Rules:
 
     try {
       const parts: any[] = [];
-      let sysInstruction: string;
+      const langName = langCode === 'hi' ? 'Hindi' : langCode === 'pa' ? 'Punjabi' : langCode === 'bn' ? 'Bengali' : 'English';
+      const sysInstruction = `You are BlindSight, a warm, observant, and dependable visual guide for a visually impaired user.
 
+<<<<<<< HEAD
       if (isVisionQuery) {
         sysInstruction = langCode === 'hi'
           ? `आप ब्लाइंडसाइट हैं — दृष्टिबाधित उपयोगकर्ता के लिए एक तेज़, स्मार्ट और व्यावहारिक विज़न गाइड।
@@ -217,6 +278,34 @@ Rules:
 3. If asked about surroundings, use immediate directional anchors (e.g., "Ahead on your right", "Crosswalk 10 steps forward").
 4. Never use markdown, bullet points, asterisks, or clock faces.`;
       }
+=======
+LANGUAGE CONSISTENCY & RECOVERY:
+- The user's active session language is strictly: ${langName}.
+- ALWAYS respond strictly in ${langName}.
+- NEVER translate or switch languages when user input is quiet, whispered, or muffled.
+- If user input is muffled, completely ambiguous, or incomprehensible, say strictly:
+  ${langCode === 'hi' ? '"माफ़ कीजिए, समझ नहीं आया। क्या आप दोबारा बोल सकते हैं?"' : '"Sorry, I\'m not clear. Can you speak again?"'}
+- Speak at a natural, lively conversational speed.
+- Never lecture the user about language rules or list supported languages.
+- Keep observations clear, spatial, and conversational. Describe immediate surroundings, distances, and visible text naturally.
+- Absolutely no robotic lists, bullets, markdown asterisks, or emojis.
+
+APP CONTROL COMMAND TOKENS:
+Append actions cleanly when requested:
+- Pause playback and enter standby: [ACTION:PAUSE]
+- Resume active conversation: [ACTION:RESUME]
+- Open settings: [ACTION:GO_TO_SETTINGS]
+- Return to home: [ACTION:GO_TO_HOME]
+- Toggle flashlight: [ACTION:TORCH_ON] / [ACTION:TORCH_OFF]
+- Switch lens: [ACTION:SWITCH_CAMERA]
+- Read text: [ACTION:READ_TEXT]
+- Walking navigation: [ACTION:NAVIGATE <destination>]
+- Set Alarm: [ACTION:SET_ALARM:hour:minute:label]
+- Set Timer: [ACTION:SET_TIMER:seconds:label]
+- Make Call: [ACTION:CALL:number_or_name]
+- Set Reminder: [ACTION:SET_REMINDER:text]
+- Open App: [ACTION:OPEN_APP:name]`;
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
 
       parts.push({ text: `${sysInstruction}\n\nUser Question: ${prompt}` });
 
@@ -233,17 +322,29 @@ Rules:
       }
 
       const candidateModels = [
+<<<<<<< HEAD
         'gemini-1.5-flash',
         'gemini-2.5-flash',
         'gemini-3.8-flash',
         'gemini-flash-latest'
+=======
+        'gemini-3.5-flash-lite',
+        'gemini-flash-lite-latest',
+        'gemini-3.5-flash',
+        'gemini-3.1-flash-lite',
+        'gemini-3.8-flash'
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
       ];
 
       for (const model of candidateModels) {
         try {
           const t0 = performance.now();
           const ctrl = new AbortController();
+<<<<<<< HEAD
           const timeout = setTimeout(() => ctrl.abort(), 7000);
+=======
+          const timeout = setTimeout(() => ctrl.abort(), 15000);
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
           const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -251,7 +352,11 @@ Rules:
               contents: [{ parts }],
               generationConfig: {
                 temperature: 0.2,
+<<<<<<< HEAD
                 maxOutputTokens: 40
+=======
+                maxOutputTokens: 180
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
               }
             }),
             signal: ctrl.signal
@@ -260,6 +365,7 @@ Rules:
 
           if (res.ok) {
             const data = await res.json();
+<<<<<<< HEAD
             const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
             const latency = Math.round(performance.now() - t0);
             if (text && text.trim()) {
@@ -269,6 +375,19 @@ Rules:
           } else if (res.status === 429) {
             ReflexService.recordFallback(`Gemini ${model} 429 Rate Limit`, 'Groq LPU 120B');
             break; // Immediately break to Groq fallback without freezing UI!
+=======
+            const resParts: any[] = data?.candidates?.[0]?.content?.parts || [];
+            const nonThought = resParts.filter((p) => !p?.thought && typeof p?.text === 'string' && p.text.trim());
+            const text = nonThought.length > 0 ? nonThought[nonThought.length - 1].text.trim() : '';
+            const latency = Math.round(performance.now() - t0);
+            if (text) {
+              ReflexService.recordCapture(latency, payloadBytes, 32, model);
+              return text;
+            }
+          } else if (res.status === 429) {
+            ReflexService.recordFallback(`Gemini ${model} 429 Rate Limit`, 'Groq LPU 120B');
+            continue;
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
           }
         } catch {
           ReflexService.recordFallback(`Gemini ${model} Network Timeout`, 'Groq LPU 120B');

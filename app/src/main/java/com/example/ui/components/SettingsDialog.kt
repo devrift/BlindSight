@@ -1,34 +1,60 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.net.Uri
+import android.view.ViewGroup
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -45,15 +72,27 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.data.model.NearbyDiscoveredDevice
 import com.example.data.model.SupportedLanguage
+import com.example.data.model.TactileAction
 import com.example.service.VoicePersona
-import com.example.ui.theme.BlindSightAmber
-import com.example.ui.theme.BlindSightCard
-import com.example.ui.theme.BlindSightCardEdge
-import com.example.ui.theme.BlindSightTextMuted
-import com.example.ui.theme.BlindSightTextPrimary
+import com.example.ui.theme.ElectricCobalt
+import com.example.ui.theme.LiquidGlassBorder
+import com.example.ui.theme.MidnightBlueGlass
+import com.example.ui.theme.PorcelainGlass
+import com.example.ui.theme.SlateTextDark
+import com.example.ui.theme.SlateTextMuted
+import com.example.ui.theme.TextPrimaryWhite
+import com.example.ui.theme.TextSecondarySlate
+import com.example.ui.theme.VividCyan
 
+/**
+ * Modern Liquid Glass Settings Dialog.
+ * Clean, accessible settings with elegant dropdown gesture customization.
+ */
 @Composable
 fun SettingsDialog(
     currentLanguage: SupportedLanguage,
@@ -62,24 +101,37 @@ fun SettingsDialog(
     onVoicePersonaChange: (VoicePersona) -> Unit = {},
     currentTextSize: Float,
     onTextSizeChange: (Float) -> Unit,
-    highContrastYellow: Boolean,
-    onToggleHighContrast: () -> Unit,
+    isDarkMode: Boolean = true,
+    onToggleDarkMode: () -> Unit = {},
     isPhoneCameraFallbackEnabled: Boolean = true,
     onTogglePhoneCameraFallback: () -> Unit = {},
     currentGatewayUrl: String = "",
     onGatewayUrlChange: (String) -> Unit = {},
+    onAutoScanGlasses: () -> Unit = {},
+    discoveredDevices: List<NearbyDiscoveredDevice> = emptyList(),
+    onSelectDiscoveredDevice: (NearbyDiscoveredDevice) -> Unit = {},
+    singleTapAction: TactileAction = TactileAction.START_LISTENING,
+    onSingleTapActionChange: (TactileAction) -> Unit = {},
+    doubleTapAction: TactileAction = TactileAction.DESCRIBE_SCENE,
+    onDoubleTapActionChange: (TactileAction) -> Unit = {},
+    tripleTapAction: TactileAction = TactileAction.READ_TEXT,
+    onTripleTapActionChange: (TactileAction) -> Unit = {},
     onCheckUpdates: () -> Unit = {},
-    onReadHelp: () -> Unit,
+    onReadHelp: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    var gatewayText by remember { mutableStateOf(currentGatewayUrl) }
+    val dialogBg = if (isDarkMode) MidnightBlueGlass else PorcelainGlass
+    val textPrimary = if (isDarkMode) TextPrimaryWhite else SlateTextDark
+    val textSecondary = if (isDarkMode) TextSecondarySlate else SlateTextMuted
+    val cardSurface = if (isDarkMode) Color(0xFF060B14) else Color(0xFFF1F6FF)
+
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(BlindSightCard)
-                .border(2.dp, BlindSightCardEdge, RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(28.dp))
+                .background(dialogBg)
+                .border(1.dp, LiquidGlassBorder, RoundedCornerShape(28.dp))
                 .padding(20.dp)
                 .verticalScroll(rememberScrollState())
         ) {
@@ -89,18 +141,21 @@ fun SettingsDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Icon(
                         imageVector = Icons.Default.Settings,
                         contentDescription = null,
-                        tint = BlindSightAmber,
+                        tint = ElectricCobalt,
                         modifier = Modifier.size(24.dp)
                     )
                     Text(
                         text = "Settings",
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
-                        color = BlindSightTextPrimary
+                        color = textPrimary
                     )
                 }
 
@@ -114,58 +169,232 @@ fun SettingsDialog(
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close",
-                        tint = BlindSightTextMuted
+                        tint = textSecondary
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Automatic Language & Voice Card
-            Box(
+            // Theme Switch
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF0F172A))
-                    .border(1.dp, BlindSightCardEdge, RoundedCornerShape(12.dp))
-                    .padding(14.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cardSurface)
+                    .border(1.dp, LiquidGlassBorder, RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF10B981))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isDarkMode) "Deep Oceanic Obsidian" else "Porcelain Ice Light",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textPrimary
+                    )
+                    Text(
+                        text = if (isDarkMode) "Electric blue and midnight glass" else "Clean porcelain glass with cerulean accents",
+                        fontSize = 12.sp,
+                        color = textSecondary
+                    )
+                }
+
+                val thumbOffset by animateDpAsState(
+                    targetValue = if (isDarkMode) 24.dp else 0.dp,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessLow
+                    ),
+                    label = "themeSwitchThumb"
+                )
+
+                Box(
+                    modifier = Modifier
+                        .width(54.dp)
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(if (isDarkMode) Color(0xFF0F2752) else Color(0xFFC7DEFF))
+                        .border(1.dp, LiquidGlassBorder, RoundedCornerShape(15.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onToggleDarkMode
                         )
-                        Text(
-                            text = "Auto Language & Voice Active",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = BlindSightTextPrimary
+                        .padding(3.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = thumbOffset)
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(ElectricCobalt, VividCyan)
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isDarkMode) Icons.Default.DarkMode else Icons.Default.LightMode,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "BlindSight automatically detects whether you speak in English or Hindi, and responds using clear, professional human speech.",
-                        fontSize = 12.sp,
-                        color = BlindSightTextMuted,
-                        lineHeight = 16.sp
-                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+
+            // =================================================================
+            // TACTILE GESTURES DROPDOWNS
+            // =================================================================
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Gesture,
+                    contentDescription = null,
+                    tint = ElectricCobalt,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Screen Gestures",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = textPrimary
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Select what each touch gesture on the screen does:",
+                fontSize = 12.sp,
+                color = textSecondary
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Single Tap Dropdown
+            TactileGestureDropdown(
+                gestureLabel = "Single Tap",
+                selectedAction = singleTapAction,
+                onSelectAction = onSingleTapActionChange,
+                cardSurface = cardSurface,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Double Tap Dropdown
+            TactileGestureDropdown(
+                gestureLabel = "Double Tap",
+                selectedAction = doubleTapAction,
+                onSelectAction = onDoubleTapActionChange,
+                cardSurface = cardSurface,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Triple Tap Dropdown
+            TactileGestureDropdown(
+                gestureLabel = "Triple Tap",
+                selectedAction = tripleTapAction,
+                onSelectAction = onTripleTapActionChange,
+                cardSurface = cardSurface,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // =================================================================
+            // VOICE WAKE WORDS CARD
+            // =================================================================
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cardSurface)
+                    .border(1.dp, LiquidGlassBorder, RoundedCornerShape(14.dp))
+                    .padding(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = null,
+                        tint = VividCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Voice Wake Words",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textPrimary
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Say either of these anytime hands-free to begin:",
+                    fontSize = 12.sp,
+                    color = textSecondary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ElectricCobalt.copy(alpha = 0.2f))
+                            .border(1.dp, ElectricCobalt.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                            .padding(vertical = 6.dp, horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "\"Hey Assistant\"",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VividCyan
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ElectricCobalt.copy(alpha = 0.2f))
+                            .border(1.dp, ElectricCobalt.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                            .padding(vertical = 6.dp, horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "\"Hey BlindSight\"",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VividCyan
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Text Size
             Text(
                 text = "Text Size",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
-                color = BlindSightTextPrimary
+                color = textPrimary
             )
             Spacer(modifier = Modifier.height(8.dp))
             Row(
@@ -178,9 +407,9 @@ fun SettingsDialog(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isSelected) BlindSightAmber else Color(0xFF05070C))
-                            .border(1.dp, if (isSelected) BlindSightAmber else BlindSightCardEdge, RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isSelected) ElectricCobalt else cardSurface)
+                            .border(1.dp, if (isSelected) VividCyan else LiquidGlassBorder, RoundedCornerShape(12.dp))
                             .clickable { onTextSizeChange(scale) }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
@@ -189,59 +418,22 @@ fun SettingsDialog(
                             text = label,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isSelected) Color.Black else BlindSightTextPrimary
+                            color = if (isSelected) Color.White else textPrimary
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // High Contrast Yellow mode
+            // Mobile Back Camera Fallback
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF05070C))
-                    .border(1.dp, BlindSightCardEdge, RoundedCornerShape(10.dp))
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Yellow-on-Black Mode",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = BlindSightTextPrimary
-                    )
-                    Text(
-                        text = "High luminance yellow for severe cataracts/low vision",
-                        fontSize = 12.sp,
-                        color = BlindSightTextMuted
-                    )
-                }
-
-                Switch(
-                    checked = highContrastYellow,
-                    onCheckedChange = { onToggleHighContrast() },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = BlindSightAmber,
-                        checkedTrackColor = BlindSightAmber.copy(alpha = 0.5f)
-                    )
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Mobile Back Camera Fallback & Privacy Setting
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF05070C))
-                    .border(1.dp, BlindSightCardEdge, RoundedCornerShape(10.dp))
-                    .padding(12.dp),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cardSurface)
+                    .border(1.dp, LiquidGlassBorder, RoundedCornerShape(14.dp))
+                    .padding(14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -250,12 +442,12 @@ fun SettingsDialog(
                         text = "Mobile Camera Fallback",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
-                        color = BlindSightTextPrimary
+                        color = textPrimary
                     )
                     Text(
-                        text = "Uses phone's back camera when glasses are disconnected, announcing 'Using your mobile back camera'.",
+                        text = "Inspect path ahead using phone camera when smart glasses are disconnected.",
                         fontSize = 12.sp,
-                        color = BlindSightTextMuted
+                        color = textSecondary
                     )
                 }
 
@@ -263,53 +455,191 @@ fun SettingsDialog(
                     checked = isPhoneCameraFallbackEnabled,
                     onCheckedChange = { onTogglePhoneCameraFallback() },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = BlindSightAmber,
-                        checkedTrackColor = BlindSightAmber.copy(alpha = 0.5f)
+                        checkedThumbColor = VividCyan,
+                        checkedTrackColor = ElectricCobalt.copy(alpha = 0.5f)
                     )
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Hardware Glasses Gateway IP
-            Text(
-                text = "Glasses Gateway URL (v1.5 Cam)",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = BlindSightTextPrimary
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "IP where ESP32 uploads frames (e.g. http://192.168.29.173:5000)",
-                fontSize = 12.sp,
-                color = BlindSightTextMuted
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // =================================================================
+            // SMART GLASSES HARDWARE SETUP (blindsight-setup)
+            // =================================================================
+            var showEspWifiPortal by remember { mutableStateOf(false) }
+
+            if (showEspWifiPortal) {
+                EspWifiPortalDialog(onDismiss = { showEspWifiPortal = false })
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cardSurface)
+                    .border(1.dp, LiquidGlassBorder, RoundedCornerShape(14.dp))
+                    .padding(14.dp)
             ) {
-                OutlinedTextField(
-                    value = gatewayText,
-                    onValueChange = { gatewayText = it },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color(0xFF05070C),
-                        unfocusedContainerColor = Color(0xFF05070C),
-                        focusedTextColor = BlindSightTextPrimary,
-                        unfocusedTextColor = BlindSightTextPrimary,
-                        focusedIndicatorColor = BlindSightAmber,
-                        unfocusedIndicatorColor = BlindSightCardEdge
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Sensors,
+                        contentDescription = null,
+                        tint = ElectricCobalt,
+                        modifier = Modifier.size(18.dp)
                     )
+                    Text(
+                        text = "BlindSight Hardware (blindsight-setup)",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textPrimary
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Direct connection to smart glasses on blindsight-setup (192.168.4.1) or hotspot.",
+                    fontSize = 12.sp,
+                    color = textSecondary
                 )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
                 Button(
-                    onClick = { onGatewayUrlChange(gatewayText) },
-                    colors = ButtonDefaults.buttonColors(containerColor = BlindSightAmber, contentColor = Color.Black),
+                    onClick = {
+                        onGatewayUrlChange("http://192.168.4.1:5000")
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCobalt),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Save", fontWeight = FontWeight.Bold)
+                    Icon(
+                        imageVector = Icons.Default.Sensors,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Connect to blindsight-setup (192.168.4.1)",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Button(
+                    onClick = { showEspWifiPortal = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0x1A00F0FF)),
+                    border = BorderStroke(1.dp, VividCyan.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = null,
+                        tint = VividCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Open ESP Wi-Fi Setup Page (192.168.4.1)",
+                        color = VividCyan,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Button(
+                    onClick = { onAutoScanGlasses() },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = cardSurface),
+                    border = BorderStroke(1.dp, LiquidGlassBorder),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Sensors,
+                        contentDescription = null,
+                        tint = textPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Scan Hotspot Network for Glasses",
+                        color = textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Pairing Guide: If using glasses in AP mode, connect your phone Wi-Fi to 'blindsight-setup'. Tap 'Open ESP Wi-Fi Setup Page' to configure your hotspot credentials. If using phone hotspot, tap 'Scan Hotspot Network'.",
+                    fontSize = 11.sp,
+                    color = textSecondary.copy(alpha = 0.85f),
+                    lineHeight = 15.sp
+                )
+
+                if (discoveredDevices.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Discovered Smart Glasses:",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VividCyan
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    for (dev in discoveredDevices) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0x1A2563EB))
+                                .border(1.dp, ElectricCobalt.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                .clickable { onSelectDiscoveredDevice(dev) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Sensors,
+                                        contentDescription = null,
+                                        tint = VividCyan,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = dev.name,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = textPrimary
+                                    )
+                                }
+                                Text(
+                                    text = "${dev.identifier} • ${dev.medium.label}",
+                                    fontSize = 10.sp,
+                                    color = textSecondary
+                                )
+                            }
+                            Button(
+                                onClick = { onSelectDiscoveredDevice(dev) },
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCobalt),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text("Connect", fontSize = 11.sp, color = Color.White)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
                 }
             }
 
@@ -322,17 +652,17 @@ fun SettingsDialog(
                     onCheckUpdates()
                 },
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = BlindSightAmber.copy(alpha = 0.2f)),
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricCobalt.copy(alpha = 0.2f)),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Settings,
+                    imageVector = Icons.Default.SystemUpdate,
                     contentDescription = null,
-                    tint = BlindSightAmber,
+                    tint = VividCyan,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.size(8.dp))
-                Text(text = "Check for App Updates", color = BlindSightAmber, fontWeight = FontWeight.Bold)
+                Text(text = "Check for App Updates", color = VividCyan, fontWeight = FontWeight.Bold)
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -341,18 +671,239 @@ fun SettingsDialog(
             Button(
                 onClick = onReadHelp,
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = BlindSightCardEdge),
+                colors = ButtonDefaults.buttonColors(containerColor = cardSurface),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.HelpOutline,
+                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                     contentDescription = null,
-                    tint = BlindSightAmber,
+                    tint = ElectricCobalt,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.size(8.dp))
-                Text(text = "Speak All Commands Help", color = BlindSightTextPrimary, fontWeight = FontWeight.Bold)
+                Text(text = "Speak All Commands Help", color = textPrimary, fontWeight = FontWeight.Bold)
             }
+        }
+    }
+}
+
+/**
+ * Dropdown Menu Selector for a Tactile Screen Gesture.
+ */
+@Composable
+private fun TactileGestureDropdown(
+    gestureLabel: String,
+    selectedAction: TactileAction,
+    onSelectAction: (TactileAction) -> Unit,
+    cardSurface: Color,
+    textPrimary: Color,
+    textSecondary: Color
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(cardSurface)
+            .border(1.dp, LiquidGlassBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = gestureLabel,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = textPrimary
+            )
+
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ElectricCobalt.copy(alpha = 0.2f))
+                        .border(1.dp, ElectricCobalt.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                        .clickable { expanded = !expanded }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = selectedAction.label,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VividCyan
+                    )
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = "Select action",
+                        tint = VividCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    modifier = Modifier
+                        .background(Color(0xFF071224))
+                        .border(1.dp, LiquidGlassBorder, RoundedCornerShape(12.dp))
+                ) {
+                    TactileAction.values().forEach { action ->
+                        val isSelected = action == selectedAction
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        text = action.label,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isSelected) VividCyan else TextPrimaryWhite
+                                    )
+                                    Text(
+                                        text = action.description,
+                                        fontSize = 10.sp,
+                                        color = SlateTextMuted
+                                    )
+                                }
+                            },
+                            onClick = {
+                                onSelectAction(action)
+                                expanded = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * In-app ESP32 Wi-Fi Setup Portal (192.168.4.1) Dialog.
+ */
+@Composable
+fun EspWifiPortalDialog(
+    onDismiss: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.96f)
+                .fillMaxHeight(0.90f)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xFF071224))
+                .border(1.dp, LiquidGlassBorder, RoundedCornerShape(20.dp))
+                .padding(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "ESP Wi-Fi Setup Portal",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "http://192.168.4.1",
+                        fontSize = 12.sp,
+                        color = VividCyan
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Button(
+                        onClick = { webViewRef?.reload() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0x332563EB)),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text("Reload", fontSize = 11.sp, color = VividCyan)
+                    }
+
+                    Button(
+                        onClick = {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("http://192.168.4.1"))
+                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                            } catch (_: Exception) {}
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0x332563EB)),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text("Open Browser", fontSize = 11.sp, color = Color.White)
+                    }
+
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White)
+            ) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.loadWithOverviewMode = true
+                            settings.useWideViewPort = true
+                            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                            webViewClient = WebViewClient()
+                            loadUrl("http://192.168.4.1")
+                            webViewRef = this
+                        }
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Note: Ensure your phone Wi-Fi is connected to 'blindsight-setup' before configuring credentials.",
+                fontSize = 11.sp,
+                color = Color(0xFF94A3B8)
+            )
         }
     }
 }

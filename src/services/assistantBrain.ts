@@ -9,10 +9,10 @@ export class AssistantBrain {
   static answer(prompt: string, langCode: LanguageCode = 'en'): string {
     const raw = prompt.trim();
     const low = raw.toLowerCase();
-    const clean = low.replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    const clean = low.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 
-    // 1. Math and Calculations
-    const mathReply = this.tryMath(clean, langCode);
+    // 1. Math and Calculations (use raw lowercase so +, -, *, /, . are preserved)
+    const mathReply = this.tryMath(low, langCode);
     if (mathReply) return mathReply;
 
     // 2. Memory Lookups ("where are my keys", "where did i put my wallet")

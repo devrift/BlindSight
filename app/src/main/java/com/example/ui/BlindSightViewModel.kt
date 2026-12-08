@@ -1,6 +1,11 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.AlarmClock
+import android.provider.CalendarContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.AppState
@@ -12,7 +17,9 @@ import com.example.data.model.MemoryFact
 import com.example.data.model.ReflexAlert
 import com.example.data.model.ReflexTelemetry
 import com.example.data.model.SupportedLanguage
+import com.example.data.model.TactileAction
 import com.example.data.repository.CompanionRepository
+import com.example.data.model.NearbyDiscoveredDevice
 import com.example.service.AppUpdateHelper
 import com.example.service.DirectAudioRecorder
 import com.example.service.HapticHelper
@@ -23,6 +30,7 @@ import com.example.service.UpdateInfo
 import com.example.service.VoicePersona
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,19 +47,30 @@ data class UiState(
     val appState: AppState = AppState.IDLE,
     val selectedTab: AppTab = AppTab.COMPANION,
     val language: SupportedLanguage = SupportedLanguage.ENGLISH,
-    val statusText: String = "BlindSight active. Say \"Hey BlindSight\" or tap the center button.",
+    val statusText: String = "BlindSight active. Tap lower glass to speak.",
     val heardText: String = "",
     val speechInput: String = "",
     val isAutoSweeping: Boolean = false,
     val isCameraScanning: Boolean = false,
     val textSizeMultiplier: Float = 1.0f,
+    val isDarkMode: Boolean = true,
+    val isStandbyPaused: Boolean = false,
     val highContrastYellow: Boolean = false,
-    val gatewayUrl: String = "https://blindsightai.vercel.app",
+    val gatewayUrl: String = "",
     val latestFrameBytes: ByteArray? = null,
     val latestFrameSource: CameraSource = CameraSource.NONE,
     val isPhoneCameraFallbackEnabled: Boolean = true,
+    val hasCameraPermission: Boolean = false,
+    val isFrontCamera: Boolean = false,
     val isHardwareGlassesConnected: Boolean = false,
-    val voicePersona: VoicePersona = VoicePersona.AUTO
+    val voicePersona: VoicePersona = VoicePersona.AUTO,
+    val singleTapAction: TactileAction = TactileAction.START_LISTENING,
+    val doubleTapAction: TactileAction = TactileAction.DESCRIBE_SCENE,
+    val tripleTapAction: TactileAction = TactileAction.READ_TEXT,
+    val canInstallPackages: Boolean = true,
+    val showSettingsDialog: Boolean = false,
+    val showHistoryDialog: Boolean = false,
+    val showTelemetryModal: Boolean = false
 )
 
 class BlindSightViewModel(application: Application) : AndroidViewModel(application) {
@@ -66,6 +85,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     val facts: StateFlow<List<MemoryFact>> = repository.facts
     val history: StateFlow<List<ChatMessage>> = repository.history
     val telemetry: StateFlow<ReflexTelemetry> = repository.telemetry
+    val discoveredDevices: StateFlow<List<NearbyDiscoveredDevice>> = repository.discoveredDevices
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -78,8 +98,20 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     private var isUserCommandActive = false
 
     init {
+        val prefs = application.getSharedPreferences("blindsight_app_prefs", Context.MODE_PRIVATE)
+        val sTap = TactileAction.entries.find { it.name == prefs.getString("tactile_single_tap", TactileAction.START_LISTENING.name) } ?: TactileAction.START_LISTENING
+        val dTap = TactileAction.entries.find { it.name == prefs.getString("tactile_double_tap", TactileAction.DESCRIBE_SCENE.name) } ?: TactileAction.DESCRIBE_SCENE
+        val tTap = TactileAction.entries.find { it.name == prefs.getString("tactile_triple_tap", TactileAction.READ_TEXT.name) } ?: TactileAction.READ_TEXT
+
         _uiState.value = _uiState.value.copy(
-            isPhoneCameraFallbackEnabled = repository.isPhoneCameraFallbackEnabled()
+            isPhoneCameraFallbackEnabled = repository.isPhoneCameraFallbackEnabled(),
+            hasCameraPermission = repository.hasCameraPermission(),
+            isFrontCamera = repository.isFrontCamera(),
+            singleTapAction = sTap,
+            doubleTapAction = dTap,
+            tripleTapAction = tTap,
+            canInstallPackages = updateHelper.canInstallPackages(),
+            gatewayUrl = repository.getGatewayUrl()
         )
 
         viewModelScope.launch {
@@ -87,6 +119,18 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.value = _uiState.value.copy(
                     isHardwareGlassesConnected = tel.isHardwareConnected
                 )
+            }
+        }
+
+        // Active hardware connection monitor (fast direct probes only; full subnet sweep is user-triggered)
+        viewModelScope.launch {
+            while (isActive) {
+                val connected = repository.checkHardwareConnection(allowFullSubnetScan = false)
+                _uiState.value = _uiState.value.copy(
+                    isHardwareGlassesConnected = connected,
+                    gatewayUrl = repository.getGatewayUrl()
+                )
+                delay(if (connected) 5000L else 4000L)
             }
         }
 
@@ -145,6 +189,51 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         speechRecognizerHelper?.startListening(_uiState.value.language.code, forceRestart = true)
     }
 
+    fun onCameraPermissionGranted() {
+        val granted = repository.hasCameraPermission()
+        _uiState.value = _uiState.value.copy(hasCameraPermission = granted)
+        if (granted) {
+            repository.restartCameraPreview()
+        }
+    }
+
+    fun refreshCameraPermission() {
+        val granted = repository.hasCameraPermission()
+        if (_uiState.value.hasCameraPermission != granted) {
+            _uiState.value = _uiState.value.copy(hasCameraPermission = granted)
+            if (granted) {
+                repository.restartCameraPreview()
+            }
+        }
+    }
+
+    fun attachCameraPreview(textureView: android.view.TextureView, width: Int, height: Int) {
+        repository.attachCameraPreview(textureView, width, height)
+    }
+
+    fun updateCameraPreviewSize(textureView: android.view.TextureView, width: Int, height: Int) {
+        repository.updateCameraPreviewSize(textureView, width, height)
+    }
+
+    fun detachCameraPreview(textureView: android.view.TextureView? = null) {
+        repository.detachCameraPreview(textureView)
+    }
+
+    fun switchCamera() {
+        hapticHelper.vibrateConfirm()
+        val isFront = repository.switchCamera()
+        val camNotice = if (_uiState.value.language == SupportedLanguage.HINDI) {
+            if (isFront) "फ्रंट कैमरा चालू किया गया।" else "बैक कैमरा चालू किया गया।"
+        } else {
+            if (isFront) "Switched to front camera." else "Switched to back camera."
+        }
+        _uiState.value = _uiState.value.copy(
+            isFrontCamera = isFront,
+            statusText = camNotice
+        )
+        speak(camNotice)
+    }
+
     fun getGeminiApiKey(): String = repository.getGeminiApiKey()
 
     fun setGeminiApiKey(key: String) {
@@ -172,13 +261,86 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
 
     fun getGatewayUrl(): String = repository.getGatewayUrl()
 
-    fun setGatewayUrl(url: String) {
+    fun setGatewayUrl(url: String, verifyNow: Boolean = true) {
         repository.setGatewayUrl(url)
         val cleanUrl = repository.getGatewayUrl()
         _uiState.value = _uiState.value.copy(gatewayUrl = cleanUrl)
         ttsHelper?.setGatewayUrl(cleanUrl)
         hapticHelper.vibrateConfirm()
-        speak("Glasses Gateway URL updated.")
+        if (!verifyNow) return
+        viewModelScope.launch {
+            val connected = repository.checkHardwareConnection(allowFullSubnetScan = true)
+            val finalUrl = repository.getGatewayUrl()
+            _uiState.value = _uiState.value.copy(
+                isHardwareGlassesConnected = connected,
+                gatewayUrl = finalUrl
+            )
+            if (connected) {
+                hapticHelper.vibrateConfirm()
+                speak("Smart glasses connected successfully at $finalUrl.")
+            } else {
+                speak("Could not reach $cleanUrl. Ensure your phone is connected to blindsight-setup Wi-Fi or tap Scan Hotspot Network.")
+            }
+        }
+    }
+
+    fun connectToDiscoveredDevice(device: NearbyDiscoveredDevice) {
+        hapticHelper.vibrateConfirm()
+        setGatewayUrl(device.targetUrl, verifyNow = false)
+        val announcement = "Connecting to ${device.name}..."
+        _uiState.value = _uiState.value.copy(statusText = announcement)
+        speak(announcement)
+        viewModelScope.launch {
+            val connected = repository.checkHardwareConnection(allowFullSubnetScan = false)
+            if (connected) {
+                _uiState.value = _uiState.value.copy(
+                    isHardwareGlassesConnected = true,
+                    gatewayUrl = repository.getGatewayUrl()
+                )
+                hapticHelper.vibrateConfirm()
+                speak("Smart glasses connected successfully.")
+            } else {
+                val found = repository.autoDiscoverGlasses()
+                if (found != null) {
+                    _uiState.value = _uiState.value.copy(
+                        isHardwareGlassesConnected = true,
+                        gatewayUrl = found
+                    )
+                    hapticHelper.vibrateConfirm()
+                    speak("Smart glasses found and connected at $found.")
+                } else {
+                    speak("Could not reach glasses. Please verify your glasses are powered on and connected to your hotspot.")
+                }
+            }
+        }
+    }
+
+    fun autoScanGlasses() {
+        hapticHelper.vibrateTap()
+        speak("Scanning your network for smart glasses...")
+        repository.clearDiscoveredDevices()
+        viewModelScope.launch {
+            val found = repository.autoDiscoverGlasses()
+            if (found != null) {
+                _uiState.value = _uiState.value.copy(
+                    isHardwareGlassesConnected = true,
+                    gatewayUrl = found
+                )
+                hapticHelper.vibrateConfirm()
+                speak("Smart glasses found and connected at $found.")
+            } else {
+                val connected = repository.checkHardwareConnection(allowFullSubnetScan = false)
+                _uiState.value = _uiState.value.copy(
+                    isHardwareGlassesConnected = connected,
+                    gatewayUrl = repository.getGatewayUrl()
+                )
+                if (connected) {
+                    speak("Smart glasses connected at ${repository.getGatewayUrl()}.")
+                } else {
+                    speak("Glasses not detected. Ensure your smart glasses are powered on or connected to blindsight-setup Wi-Fi.")
+                }
+            }
+        }
     }
 
     fun setVoicePersona(persona: VoicePersona) {
@@ -223,6 +385,16 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             onProgress = { percent ->
                 _updateState.value = UpdateDownloadState.Downloading(percent)
             },
+            onReady = { apkFile ->
+                if (updateHelper.canInstallPackages()) {
+                    _updateState.value = UpdateDownloadState.ReadyToInstall(apkFile)
+                    updateHelper.triggerInstall(apkFile)
+                } else {
+                    _updateState.value = UpdateDownloadState.PermissionRequired(apkFile, info)
+                    updateHelper.openInstallPermissionSettings()
+                    speak("Opening Settings to allow BlindSight update installation.")
+                }
+            },
             onError = { err ->
                 _updateState.value = UpdateDownloadState.Error(err)
                 speak("Update download failed: $err")
@@ -230,8 +402,90 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
+    fun openInstallPermissionSettings() {
+        updateHelper.openInstallPermissionSettings()
+    }
+
+    fun installDownloadedUpdate(apkFile: java.io.File) {
+        if (updateHelper.canInstallPackages()) {
+            _updateState.value = UpdateDownloadState.ReadyToInstall(apkFile)
+            updateHelper.triggerInstall(apkFile)
+        } else {
+            updateHelper.openInstallPermissionSettings()
+        }
+    }
+
+    fun checkPendingUpdateInstall() {
+        val current = _updateState.value
+        if (current is UpdateDownloadState.PermissionRequired) {
+            if (updateHelper.canInstallPackages()) {
+                _updateState.value = UpdateDownloadState.ReadyToInstall(current.apkFile)
+                updateHelper.triggerInstall(current.apkFile)
+            }
+        }
+    }
+
     fun dismissUpdateDialog() {
         _updateState.value = UpdateDownloadState.Idle
+    }
+
+    fun setSingleTapAction(action: TactileAction) {
+        _uiState.value = _uiState.value.copy(singleTapAction = action)
+        getApplication<Application>().getSharedPreferences("blindsight_app_prefs", Context.MODE_PRIVATE)
+            .edit().putString("tactile_single_tap", action.name).apply()
+        hapticHelper.vibrateConfirm()
+        speak("Single tap set to ${action.label}")
+    }
+
+    fun setDoubleTapAction(action: TactileAction) {
+        _uiState.value = _uiState.value.copy(doubleTapAction = action)
+        getApplication<Application>().getSharedPreferences("blindsight_app_prefs", Context.MODE_PRIVATE)
+            .edit().putString("tactile_double_tap", action.name).apply()
+        hapticHelper.vibrateConfirm()
+        speak("Double tap set to ${action.label}")
+    }
+
+    fun setTripleTapAction(action: TactileAction) {
+        _uiState.value = _uiState.value.copy(tripleTapAction = action)
+        getApplication<Application>().getSharedPreferences("blindsight_app_prefs", Context.MODE_PRIVATE)
+            .edit().putString("tactile_triple_tap", action.name).apply()
+        hapticHelper.vibrateConfirm()
+        speak("Triple tap set to ${action.label}")
+    }
+
+    fun refreshInstallPermissionStatus() {
+        _uiState.value = _uiState.value.copy(canInstallPackages = updateHelper.canInstallPackages())
+    }
+
+    fun resumeWakeWordListening() {
+        if (hasMicrophonePermission()) {
+            if (_uiState.value.appState == AppState.IDLE || _uiState.value.appState == AppState.STANDBY_PAUSED) {
+                speechRecognizerHelper?.startListening(_uiState.value.language.code, forceRestart = true)
+            }
+        }
+    }
+
+    fun onTactileDoubleTap() {
+        executeTactileAction(_uiState.value.doubleTapAction)
+    }
+
+    fun onTactileTripleTap() {
+        executeTactileAction(_uiState.value.tripleTapAction)
+    }
+
+    fun executeTactileAction(action: TactileAction) {
+        hapticHelper.vibrateConfirm()
+        when (action) {
+            TactileAction.START_LISTENING -> onTactileSingleTap()
+            TactileAction.DESCRIBE_SCENE -> describeScene()
+            TactileAction.READ_TEXT -> readVisibleText()
+            TactileAction.SILENCE_SPEECH -> stopSpeaking()
+            TactileAction.ANNOUNCE_STATUS -> {
+                val timeStr = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date())
+                val battery = repository.getBatteryStatus()
+                speak("Current time is $timeStr. $battery.")
+            }
+        }
     }
 
     fun refreshLatestHardwareFrame() {
@@ -292,19 +546,43 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun detectSpokenLanguage(text: String): SupportedLanguage {
-        // 1. Devanagari script: Unicode range \u0900 to \u097F
+        // 1. Script checks for the 4 strictly locked languages
+        if (text.any { it in '\u0A00'..'\u0A7F' }) {
+            return SupportedLanguage.PUNJABI
+        }
+        if (text.any { it in '\u0980'..'\u09FF' }) {
+            return SupportedLanguage.BENGALI
+        }
         if (text.any { it in '\u0900'..'\u097F' }) {
             return SupportedLanguage.HINDI
         }
-        // 2. Common Hindi phonetic / Hinglish words
+
+        // 2. Phonetic / Transliterated keyword matching
         val low = text.lowercase()
+        val punjabiKeywords = Regex(
+            "\\b(kivein|kiddan|kithe|daso|dasso|aaho|hanji|sat sri akal|tusi|tuhada|saamne|agay|chalo|veere|paji|hor)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        if (punjabiKeywords.containsMatchIn(low)) {
+            return SupportedLanguage.PUNJABI
+        }
+
+        val bengaliKeywords = Regex(
+            "\\b(kemon|kothay|bolo|shunun|dorkar|amake|amar|thik|dhonnobad|namaskar|samne|aage)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        if (bengaliKeywords.containsMatchIn(low)) {
+            return SupportedLanguage.BENGALI
+        }
+
         val hindiKeywords = Regex(
-            "\\b(kya|kaise|kahan|kidhar|batao|dekho|mera|meri|mere|mujhe|aage|samne|hai|hain|ho|nahi|mat|chalo|rasta|kripya|namaste|shukriya|kaun|kab|kyun|chahiye|aur|pe|par|yeh|woh|karo|bataiye|dikhaye|ruko|bhai)\\b",
+            "\\b(kya|kaise|kahan|kidhar|batao|dekho|mera|meri|mere|mujhe|aage|samne|hai|hain|ho|nahi|mat|chalo|rasta|seedhe|kripya|namaste|shukriya|kaun|kab|kyun|chahiye|aur|pe|par|yeh|woh|karo|bataiye|dikhaye|ruko|bhai)\\b",
             RegexOption.IGNORE_CASE
         )
         if (hindiKeywords.containsMatchIn(low)) {
             return SupportedLanguage.HINDI
         }
+
         return SupportedLanguage.ENGLISH
     }
 
@@ -346,13 +624,6 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
 
-            // Automatically detect spoken language (Hindi / English) and adapt immediately!
-            val detected = detectSpokenLanguage(recognizedText)
-            if (detected != _uiState.value.language) {
-                _uiState.value = _uiState.value.copy(language = detected)
-                ttsHelper?.setLanguage(detected)
-            }
-
             _uiState.value = _uiState.value.copy(
                 heardText = recognizedText,
                 statusText = "Processing: \"$recognizedText\""
@@ -366,9 +637,22 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         val trimmed = spokenText.trim()
         if (trimmed.isEmpty()) return
 
-        // Comprehensive phonetic regex for wake word: "hey blindsight", "a blindsight", "a blind sight", "blind side", "blindsight", etc.
+        // 1. STANDBY_PAUSED State Gate: Strictly listen for resume wake intents while paused
+        if (_uiState.value.isStandbyPaused || _uiState.value.appState == AppState.STANDBY_PAUSED) {
+            val resumeRegex = Regex(
+                "\\b(?:resume|continue|start|chalo|shuru\\s*karo|wake\\s*up|unpause|shuru|chal|आगे\\s*बढ़ो|शुरू\\s*करो|चालू\\s*करो)\\b",
+                RegexOption.IGNORE_CASE
+            )
+            if (resumeRegex.containsMatchIn(trimmed)) {
+                resumeFromStandby()
+            }
+            // Ignore any general chatter while paused without freezing speech recognition!
+            return
+        }
+
+        // Comprehensive phonetic regex for wake word: "hey assistant", "assistant", "hey blindsight", "blindsight", "havelinesight", etc.
         val wakeRegex = Regex(
-            "^(?:hey|a|ay|ey|hi|hello|ok|okay|the|i|हे|नमस्ते)?\\s*(?:blind\\s*sight|blind\\s*side|blind\\s*site|blindsight|blind\\s*light|line\\s*sight|ब्लाइंड\\s*साइट|ब्लाइंडसाइट)\\b",
+            "^(?:hey|a|ay|ey|hi|hello|ok|okay|the|i|हे|नमस्ते)?\\s*(?:blind\\s*sight|blind\\s*side|blind\\s*site|blindsight|blind\\s*light|line\\s*sight|have\\s*line\\s*sight|havelinesight|heavy\\s*line\\s*sight|assistant|ally|buddy|ब्लाइंड\\s*साइट|ब्लाइंडसाइट|असिस्टेंट)\\b",
             RegexOption.IGNORE_CASE
         )
 
@@ -459,7 +743,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         // 2. Vision / Camera query check: If user asks what they are looking at, what's in front, what they're holding,
         // whether it's safe to walk, or if they are currently on the Vision / Camera tab:
         val isVisualQuery = Regex(
-            "\\b(describe|look|see|holding|in front|ahead|around|what is this|what's this|what are these|what is that|what's that|read|sign|color|colour|door|obstacle|camera|view|walk|safe|clear|path|guide|सामने|आगे|देखो|दिख|पढ़ो|पहचानो|क्या है|रास्ता|चलूं|सुरक्षित)\\b",
+            "\\b(describe|look\\s+at|look\\s+ahead|looking\\s+at|what\\s+(is|can\\s+you|do\\s+you)\\s+see|see\\s+ahead|see\\s+in\\s+front|holding|in\\s+front|ahead|around\\s+me|what\\s+is\\s+this|what's\\s+this|what\\s+are\\s+these|what\\s+is\\s+that|what's\\s+that|read\\s+this|read\\s+the|read\\s+text|sign|color|colour|door|obstacle|camera|view|safe\\s+to\\s+walk|path\\s+clear|is\\s+it\\s+clear|is\\s+it\\s+safe|सामने|आगे|देखो|दिख|पढ़ो|पहचानो|क्या है|रास्ता|सुरक्षित)\\b",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(low) || (_uiState.value.selectedTab == AppTab.VISION)
 
@@ -482,6 +766,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
 
+<<<<<<< HEAD
         // 5. Check if LLM requested navigation to destination
         val navToMatch = Regex("NAVIGATE_TO:\\s*(.+)", RegexOption.IGNORE_CASE).find(reply)
         if (navToMatch != null) {
@@ -502,11 +787,382 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         repository.addMessage(isUser = false, text = reply)
+=======
+        // Process actions and deliver response
+        handleAiResponseWithActions(reply)
+    }
+
+    fun triggerConfirmEmotion() {
+        hapticHelper.vibrateConfirm()
+        _uiState.value = _uiState.value.copy(appState = AppState.CONFIRMING)
+        viewModelScope.launch {
+            delay(1200L)
+            if (_uiState.value.appState == AppState.CONFIRMING) {
+                _uiState.value = _uiState.value.copy(appState = AppState.IDLE)
+            }
+        }
+    }
+
+    fun triggerCautionEmotion() {
+        hapticHelper.vibrateWarning()
+        _uiState.value = _uiState.value.copy(appState = AppState.CAUTION)
+    }
+
+    fun cycleLanguage() {
+        val all = SupportedLanguage.entries
+        val nextIdx = (all.indexOf(_uiState.value.language) + 1) % all.size
+        setLanguage(all[nextIdx])
+    }
+
+    fun toggleDarkMode() {
+        val newVal = !_uiState.value.isDarkMode
+        _uiState.value = _uiState.value.copy(isDarkMode = newVal)
+        hapticHelper.vibrateConfirm()
+    }
+
+    fun enterStandbyPaused() {
+        ttsHelper?.stop()
+        _uiState.value = _uiState.value.copy(
+            appState = AppState.STANDBY_PAUSED,
+            isStandbyPaused = true,
+            statusText = "Paused. Say 'Resume' to continue."
+        )
+        // Keep the speech recognizer active in continuous mode so "resume" works!
+        speechRecognizerHelper?.isContinuousMode = true
+        speechRecognizerHelper?.resumeListening(_uiState.value.language.code)
+    }
+
+    fun resumeFromStandby() {
+        _uiState.value = _uiState.value.copy(
+            appState = AppState.IDLE,
+            isStandbyPaused = false,
+            statusText = "BlindSight active. Tap lower glass to speak."
+        )
+        hapticHelper.vibrateConfirm()
+        ttsHelper?.playEarcon(TtsHelper.EarconType.OK)
+        val resumeMsg = if (_uiState.value.language == SupportedLanguage.HINDI) "दोबारा शुरू किया गया।" else "Resumed."
+        deliverSpokenReply(resumeMsg)
+    }
+
+    fun onTactileSingleTap() {
+        val currentState = _uiState.value.appState
+        if (currentState == AppState.STANDBY_PAUSED || _uiState.value.isStandbyPaused) {
+            resumeFromStandby()
+            return
+        }
+        if (currentState == AppState.SPEAKING) {
+            stopSpeaking()
+            return
+        }
+        if (currentState == AppState.COMMAND_LISTENING) {
+            finishListeningAndProcess()
+            return
+        }
+        if (currentState == AppState.THINKING) {
+            return
+        }
+        onGiantMicClick()
+    }
+
+    fun readVisibleText() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(
+                appState = AppState.THINKING,
+                isCameraScanning = true,
+                statusText = if (_uiState.value.language == SupportedLanguage.HINDI) {
+                    "कैमरे में दिख रहा टेक्स्ट पढ़ा जा रहा है…"
+                } else {
+                    "Reading text in camera view…"
+                }
+            )
+            hapticHelper.vibrateConfirm()
+            ttsHelper?.playEarcon(TtsHelper.EarconType.WAKE)
+
+            val frameData = repository.captureFreshFrameWithSource()
+            val freshBytes = frameData.bytes
+            if (freshBytes == null || freshBytes.isEmpty() || frameData.source == CameraSource.NONE) {
+                val noCamMsg = if (_uiState.value.language == SupportedLanguage.HINDI) {
+                    "कैमरा उपलब्ध नहीं है। कृपया कैमरा अनुमति दें या स्मार्ट चश्मा कनेक्ट करें।"
+                } else {
+                    "Camera is not available. Please grant camera permission or connect smart glasses to read text."
+                }
+                _uiState.value = _uiState.value.copy(
+                    isCameraScanning = false,
+                    latestFrameSource = CameraSource.NONE
+                )
+                deliverSpokenReply(noCamMsg)
+                return@launch
+            }
+
+            _uiState.value = _uiState.value.copy(
+                isCameraScanning = false,
+                latestFrameBytes = freshBytes,
+                latestFrameSource = frameData.source
+            )
+            val imageBase64 = android.util.Base64.encodeToString(freshBytes, android.util.Base64.NO_WRAP)
+            val prompt = if (_uiState.value.language == SupportedLanguage.HINDI) {
+                "इस कैमरे की तस्वीर में दिखने वाला सभी टेक्स्ट, साइन, लेबल या नंबर स्पष्ट रूप से पढ़ें। यदि कोई टेक्स्ट नहीं दिख रहा है, तो कहें 'कोई टेक्स्ट दिखाई नहीं दे रहा है'।"
+            } else {
+                "Read all text, signs, labels, or numbers visible in this image clearly and concisely. If no text is visible, say 'No text visible'."
+            }
+            val reply = repository.queryVisionGroq(prompt, imageBase64, _uiState.value.language)
+                ?: repository.queryGemini(prompt, imageBase64, _uiState.value.language)
+                ?: if (_uiState.value.language == SupportedLanguage.HINDI) {
+                    "कैमरे से टेक्स्ट पढ़ा नहीं जा सका। कृपया नेटवर्क जांचें।"
+                } else {
+                    "Could not read text from the camera image. Please check your network connection."
+                }
+
+            handleAiResponseWithActions(reply)
+        }
+    }
+
+    fun setShowSettingsDialog(show: Boolean) {
+        _uiState.value = _uiState.value.copy(showSettingsDialog = show)
+    }
+
+    fun setShowHistoryDialog(show: Boolean) {
+        _uiState.value = _uiState.value.copy(showHistoryDialog = show)
+    }
+
+    fun setShowTelemetryModal(show: Boolean) {
+        _uiState.value = _uiState.value.copy(showTelemetryModal = show)
+    }
+
+    private fun handleAiResponseWithActions(rawReply: String) {
+        var text = rawReply
+
+        // 1. Navigation Action: [ACTION:NAVIGATE <destination>] or NAVIGATE_TO: <destination>
+        val navRegex = Regex("\\[ACTION:NAVIGATE\\s+([^\\]]+)\\]|NAVIGATE_TO:\\s*(.+)", RegexOption.IGNORE_CASE)
+        val navMatch = navRegex.find(rawReply)
+        if (navMatch != null) {
+            val destination = (navMatch.groupValues[1].ifBlank { navMatch.groupValues[2] })
+                .replace(Regex("[*._#`\n\r]"), "").trim()
+            text = text.replace(navMatch.value, "").trim()
+            repository.openGoogleMaps(destination)
+            triggerConfirmEmotion()
+            val navNotice = when (_uiState.value.language) {
+                SupportedLanguage.HINDI -> "$destination के लिए गूगल मैप्स पर पैदल नेविगेशन शुरू हो रहा है।"
+                SupportedLanguage.PUNJABI -> "$destination ਲਈ ਗੂਗਲ ਮੈਪਸ 'ਤੇ ਪੈਦਲ ਨੇਵੀਗੇਸ਼ਨ ਸ਼ੁਰੂ ਹੋ ਰਹੀ ਹੈ।"
+                SupportedLanguage.BENGALI -> "$destination এর জন্য গুগল ম্যাপে হাঁটার নেভিগেশন শুরু হচ্ছে।"
+                else -> "Starting walking navigation to $destination on Google Maps."
+            }
+            val combined = if (text.isNotBlank()) "$text $navNotice" else navNotice
+            deliverSpokenReply(combined)
+            return
+        }
+
+        // 2. Settings Action: [ACTION:GO_TO_SETTINGS]
+        val settingsRegex = Regex("\\[ACTION:GO_TO_SETTINGS\\]", RegexOption.IGNORE_CASE)
+        if (settingsRegex.containsMatchIn(rawReply)) {
+            text = text.replace(settingsRegex, "").trim()
+            _uiState.value = _uiState.value.copy(showSettingsDialog = true)
+            triggerConfirmEmotion()
+        }
+
+        // 3. Home Action: [ACTION:GO_TO_HOME]
+        val homeRegex = Regex("\\[ACTION:GO_TO_HOME\\]", RegexOption.IGNORE_CASE)
+        if (homeRegex.containsMatchIn(rawReply)) {
+            text = text.replace(homeRegex, "").trim()
+            _uiState.value = _uiState.value.copy(
+                showSettingsDialog = false,
+                showHistoryDialog = false,
+                showTelemetryModal = false
+            )
+            triggerConfirmEmotion()
+        }
+
+        // 4. History Action: [ACTION:SHOW_HISTORY]
+        val historyRegex = Regex("\\[ACTION:SHOW_HISTORY\\]", RegexOption.IGNORE_CASE)
+        if (historyRegex.containsMatchIn(rawReply)) {
+            text = text.replace(historyRegex, "").trim()
+            _uiState.value = _uiState.value.copy(showHistoryDialog = true)
+            triggerConfirmEmotion()
+        }
+
+        // 5. Telemetry Action: [ACTION:SHOW_TELEMETRY]
+        val telemetryRegex = Regex("\\[ACTION:SHOW_TELEMETRY\\]", RegexOption.IGNORE_CASE)
+        if (telemetryRegex.containsMatchIn(rawReply)) {
+            text = text.replace(telemetryRegex, "").trim()
+            _uiState.value = _uiState.value.copy(showTelemetryModal = true)
+            triggerConfirmEmotion()
+        }
+
+        // 6. Clear History Action: [ACTION:CLEAR_HISTORY]
+        val clearHistoryRegex = Regex("\\[ACTION:CLEAR_HISTORY\\]", RegexOption.IGNORE_CASE)
+        if (clearHistoryRegex.containsMatchIn(rawReply)) {
+            text = text.replace(clearHistoryRegex, "").trim()
+            clearConversationHistory()
+            triggerConfirmEmotion()
+        }
+
+        // 7. Pause Action: [ACTION:PAUSE]
+        val pauseRegex = Regex("\\[ACTION:PAUSE\\]", RegexOption.IGNORE_CASE)
+        if (pauseRegex.containsMatchIn(rawReply)) {
+            text = text.replace(pauseRegex, "").trim()
+            enterStandbyPaused()
+            triggerConfirmEmotion()
+            val pauseMsg = if (_uiState.value.language == SupportedLanguage.HINDI) "पॉज़ किया गया। जारी रखने के लिए रेज़्यूम कहें।" else "Paused. Say resume to continue."
+            deliverSpokenReply(pauseMsg)
+            return
+        }
+
+        // 8. Resume Action: [ACTION:RESUME]
+        val resumeRegex = Regex("\\[ACTION:RESUME\\]", RegexOption.IGNORE_CASE)
+        if (resumeRegex.containsMatchIn(rawReply)) {
+            text = text.replace(resumeRegex, "").trim()
+            resumeFromStandby()
+            return
+        }
+
+        // 9. Repeat Action: [ACTION:REPEAT]
+        val repeatRegex = Regex("\\[ACTION:REPEAT\\]", RegexOption.IGNORE_CASE)
+        if (repeatRegex.containsMatchIn(rawReply)) {
+            text = text.replace(repeatRegex, "").trim()
+            val lastAssistantMsg = repository.history.value.lastOrNull { !it.isUser }?.text
+            if (!lastAssistantMsg.isNullOrBlank()) {
+                deliverSpokenReply(lastAssistantMsg)
+                return
+            }
+        }
+
+        // 10. Flashlight Action: [ACTION:TORCH_ON] or [ACTION:TORCH ON] / [ACTION:TORCH_OFF] or [ACTION:TORCH OFF]
+        val torchOnRegex = Regex("\\[ACTION:TORCH_?ON\\]|\\[ACTION:TORCH\\s+ON\\]", RegexOption.IGNORE_CASE)
+        val torchOffRegex = Regex("\\[ACTION:TORCH_?OFF\\]|\\[ACTION:TORCH\\s+OFF\\]", RegexOption.IGNORE_CASE)
+        if (torchOnRegex.containsMatchIn(rawReply)) {
+            text = text.replace(torchOnRegex, "").trim()
+            repository.setTorch(true)
+            triggerConfirmEmotion()
+        } else if (torchOffRegex.containsMatchIn(rawReply)) {
+            text = text.replace(torchOffRegex, "").trim()
+            repository.setTorch(false)
+            triggerConfirmEmotion()
+        }
+
+        // 11. Switch Camera: [ACTION:SWITCH_CAMERA]
+        val switchCamRegex = Regex("\\[ACTION:SWITCH_CAMERA\\]", RegexOption.IGNORE_CASE)
+        if (switchCamRegex.containsMatchIn(rawReply)) {
+            text = text.replace(switchCamRegex, "").trim()
+            val isFront = repository.switchCamera()
+            _uiState.value = _uiState.value.copy(isFrontCamera = isFront)
+            val camNotice = if (isFront) "Switched to front camera." else "Switched to back camera."
+            text = if (text.isNotBlank()) "$text $camNotice" else camNotice
+            triggerConfirmEmotion()
+        }
+
+        // 12. Language Action: [ACTION:SET_LANGUAGE <en|hi|pa|bn>]
+        val langRegex = Regex("\\[ACTION:SET_LANGUAGE\\s+([a-zA-Z]+)\\]", RegexOption.IGNORE_CASE)
+        val langMatch = langRegex.find(rawReply)
+        if (langMatch != null) {
+            val code = langMatch.groupValues[1].lowercase().trim()
+            text = text.replace(langMatch.value, "").trim()
+            val targetLang = when {
+                code.startsWith("hi") -> SupportedLanguage.HINDI
+                code.startsWith("pa") -> SupportedLanguage.PUNJABI
+                code.startsWith("bn") -> SupportedLanguage.BENGALI
+                else -> SupportedLanguage.ENGLISH
+            }
+            setLanguage(targetLang)
+            triggerConfirmEmotion()
+        }
+
+        // 13. Text Reading Action: [ACTION:READ_TEXT]
+        val readTextRegex = Regex("\\[ACTION:READ_TEXT\\]", RegexOption.IGNORE_CASE)
+        if (readTextRegex.containsMatchIn(rawReply)) {
+            text = text.replace(readTextRegex, "").trim()
+            readVisibleText()
+            return
+        }
+
+        // 14. Surroundings / Describe Scene Action: [ACTION:DESCRIBE_SCENE]
+        val describeRegex = Regex("\\[ACTION:DESCRIBE_SCENE\\]", RegexOption.IGNORE_CASE)
+        if (describeRegex.containsMatchIn(rawReply)) {
+            text = text.replace(describeRegex, "").trim()
+            describeScene()
+            return
+        }
+
+        // 15. Safe Phone Control: Set Alarm [ACTION:SET_ALARM:hour:minute:label]
+        val alarmRegex = Regex("\\[ACTION:SET_ALARM:(\\d+):(\\d+)(?::([^\\]]+))?\\]", RegexOption.IGNORE_CASE)
+        val alarmMatch = alarmRegex.find(rawReply)
+        if (alarmMatch != null) {
+            val hour = alarmMatch.groupValues[1].toIntOrNull() ?: 7
+            val min = alarmMatch.groupValues[2].toIntOrNull() ?: 0
+            val label = alarmMatch.groupValues.getOrNull(3)?.trim() ?: "BlindSight Alarm"
+            text = text.replace(alarmMatch.value, "").trim()
+            com.example.service.PhoneControlHelper.setAlarm(getApplication(), hour, min, label)
+            triggerConfirmEmotion()
+        }
+
+        // 16. Safe Phone Control: Set Timer [ACTION:SET_TIMER:seconds:label]
+        val timerRegex = Regex("\\[ACTION:SET_TIMER:(\\d+)(?::([^\\]]+))?\\]", RegexOption.IGNORE_CASE)
+        val timerMatch = timerRegex.find(rawReply)
+        if (timerMatch != null) {
+            val seconds = timerMatch.groupValues[1].toIntOrNull() ?: 60
+            val label = timerMatch.groupValues.getOrNull(2)?.trim() ?: "BlindSight Timer"
+            text = text.replace(timerMatch.value, "").trim()
+            com.example.service.PhoneControlHelper.setTimer(getApplication(), seconds, label)
+            triggerConfirmEmotion()
+        }
+
+        // 17. Safe Phone Control: Call Contact or Number [ACTION:CALL:target]
+        val callRegex = Regex("\\[ACTION:CALL:([^\\]]+)\\]", RegexOption.IGNORE_CASE)
+        val callMatch = callRegex.find(rawReply)
+        if (callMatch != null) {
+            val target = callMatch.groupValues[1].trim()
+            text = text.replace(callMatch.value, "").trim()
+            val callResult = com.example.service.PhoneControlHelper.makeCall(getApplication(), target)
+            if (text.isBlank()) {
+                text = callResult
+            }
+            triggerConfirmEmotion()
+        }
+
+        // 18. Safe Phone Control: Set Reminder [ACTION:SET_REMINDER:text]
+        val reminderRegex = Regex("\\[ACTION:SET_REMINDER:([^\\]]+)\\]", RegexOption.IGNORE_CASE)
+        val reminderMatch = reminderRegex.find(rawReply)
+        if (reminderMatch != null) {
+            val reminderContent = reminderMatch.groupValues[1].trim()
+            text = text.replace(reminderMatch.value, "").trim()
+            com.example.service.PhoneControlHelper.setReminder(getApplication(), reminderContent)
+            triggerConfirmEmotion()
+        }
+
+        // 19. Safe Phone Control: Open App [ACTION:OPEN_APP:app_name]
+        val openAppRegex = Regex("\\[ACTION:OPEN_APP:([^\\]]+)\\]", RegexOption.IGNORE_CASE)
+        val openAppMatch = openAppRegex.find(rawReply)
+        if (openAppMatch != null) {
+            val appQuery = openAppMatch.groupValues[1].trim()
+            text = text.replace(openAppMatch.value, "").trim()
+            val launchedName = com.example.service.PhoneControlHelper.launchApp(getApplication(), appQuery)
+            if (launchedName != null && text.isBlank()) {
+                text = "Opening $launchedName."
+            }
+            triggerConfirmEmotion()
+        }
+
+        // Strip any other stray [ACTION:...] tags
+        text = text.replace(Regex("\\[ACTION:.*?\\]"), "").trim()
+        if (text.isBlank()) {
+            text = when (_uiState.value.language) {
+                SupportedLanguage.HINDI -> "रास्ता सीधा खुला है। सुरक्षित आगे बढ़ें।"
+                SupportedLanguage.PUNJABI -> "ਰਾਸਤਾ ਸਿੱਧਾ ਖੁੱਲ੍ਹਾ ਹੈ। ਸੁਰੱਖਿਅਤ ਅੱਗੇ ਵਧੋ।"
+                SupportedLanguage.BENGALI -> "সামনের পথ খোলা আছে। সাবধানে এগিয়ে চলুন।"
+                else -> "Directly ahead is clear. Proceed with confidence."
+            }
+        }
+
+        deliverSpokenReply(text)
+    }
+
+    private fun deliverSpokenReply(text: String) {
+        repository.addMessage(isUser = false, text = text)
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
         _uiState.value = _uiState.value.copy(
             appState = AppState.SPEAKING,
-            statusText = reply
+            statusText = text
         )
-        speak(reply)
+        speak(text)
     }
 
     private fun buildConversationalAnswer(prompt: String): String {
@@ -565,13 +1221,13 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
 
         return when (_uiState.value.language) {
             SupportedLanguage.HINDI ->
-                "${memPrefix}यह बहुत अच्छा विचार है! मैं हर कदम पर आपकी मदद और सुरक्षा के लिए तैयार हूँ। आप मुझसे समय, बैटरी, गणित, या आगे देखने के लिए कह सकते हैं।"
-            SupportedLanguage.SPANISH ->
-                "${memPrefix}¡Buena pregunta! Estoy aquí contigo para ayudarte a navegar, calcular números o responder tus dudas."
-            SupportedLanguage.FRENCH ->
-                "${memPrefix}Excellente question ! Je suis là pour vous aider à vous orienter, calculer ou répondre à vos questions."
+                "${memPrefix}यह बहुत अच्छा विचार है! मैं हर कदम पर आपकी मदद और सुरक्षा के लिए तैयार हूँ। आप मुझसे समय, बैटरी, या आगे देखने के लिए कह सकते हैं।"
+            SupportedLanguage.PUNJABI ->
+                "${memPrefix}ਇਹ ਬਹੁਤ ਵਧੀਆ ਸਵਾਲ ਹੈ! ਮੈਂ ਹਰ ਕਦਮ 'ਤੇ ਤੁਹਾਡੀ ਮਦਦ ਲਈ ਤਿਆਰ ਹਾਂ। ਤੁਸੀਂ ਮੈਨੂੰ ਰਸਤਾ, ਸਮਾਂ, ਬੈਟਰੀ ਜਾਂ ਸਾਹਮਣੇ ਦੇਖਣ ਲਈ ਕਹਿ ਸਕਦੇ ਹੋ।"
+            SupportedLanguage.BENGALI ->
+                "${memPrefix}খুব সুন্দর প্রশ্ন! আমি প্রতিটি পদক্ষেপে আপনাকে সাহায্য করার জন্য প্রস্তুত। আপনি সময়, ব্যাটারি, বা সামনের দৃশ্য বর্ণনা করতে বলতে পারেন।"
             else ->
-                "${memPrefix}That is a thoughtful question! I am right here walking with you. You can ask me to calculate, check your battery or time, tell a joke, or say 'describe the scene' anytime."
+                "${memPrefix}That is a thoughtful question! I am right here walking with you. You can ask me for directions, check your battery or time, or say 'describe the scene' anytime."
         }
     }
 
@@ -597,6 +1253,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                 isCameraScanning = false,
                 latestFrameBytes = result.frameBytes,
                 latestFrameSource = result.cameraSource,
+                isHardwareGlassesConnected = (result.cameraSource == CameraSource.HARDWARE_GLASSES) || _uiState.value.isHardwareGlassesConnected,
                 appState = AppState.SPEAKING,
                 statusText = result.description
             )
@@ -629,20 +1286,24 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
 
     fun speakHardwareStatus() {
         hapticHelper.vibrateTap()
-        val isGlasses = _uiState.value.isHardwareGlassesConnected
-        val isFallback = _uiState.value.isPhoneCameraFallbackEnabled
-        val lang = _uiState.value.language
-        val status = if (lang == SupportedLanguage.HINDI) {
-            val glasses = if (isGlasses) "स्मार्ट चश्मा कनेक्टेड है।" else "स्मार्ट चश्मा कनेक्ट नहीं है।"
-            val camera = if (isGlasses) "स्मार्ट चश्मे का कैमरा सक्रिय है।" else if (isFallback) "विज़न के लिए मोबाइल का बैक कैमरा उपयोग में है।" else "मोबाइल कैमरा फॉलबैक बंद है।"
-            "हार्डवेयर स्थिति: $glasses $camera अल्ट्रासोनिक रडार ${if (isGlasses) "सक्रिय है।" else "हार्डवेयर कनेक्ट नहीं है।"} माइक्रोफोन चालू है।"
-        } else {
-            val glasses = if (isGlasses) "Smart glasses are connected." else "Smart glasses are disconnected."
-            val camera = if (isGlasses) "Using smart glasses camera." else if (isFallback) "Mobile back camera is in use with spoken privacy notice." else "Mobile camera fallback is disabled."
-            "Hardware status: $glasses $camera Ultrasonic radar is ${if (isGlasses) "active." else "hardware disconnected."} Microphone is active."
+        viewModelScope.launch {
+            val connected = repository.checkHardwareConnection()
+            _uiState.value = _uiState.value.copy(isHardwareGlassesConnected = connected)
+            val isGlasses = connected || _uiState.value.isHardwareGlassesConnected
+            val isFallback = _uiState.value.isPhoneCameraFallbackEnabled
+            val lang = _uiState.value.language
+            val status = if (lang == SupportedLanguage.HINDI) {
+                val glasses = if (isGlasses) "स्मार्ट चश्मा कनेक्टेड है।" else "स्मार्ट चश्मा कनेक्ट नहीं है।"
+                val camera = if (isGlasses) "स्मार्ट चश्मे का कैमरा सक्रिय है।" else if (isFallback) "विज़न के लिए मोबाइल का बैक कैमरा उपयोग में है।" else "मोबाइल कैमरा फॉलबैक बंद है।"
+                "हार्डवेयर स्थिति: $glasses $camera अल्ट्रासोनिक रडार ${if (isGlasses) "सक्रिय है।" else "हार्डवेयर कनेक्ट नहीं है।"} माइक्रोफोन चालू है।"
+            } else {
+                val glasses = if (isGlasses) "Smart glasses are connected." else "Smart glasses are disconnected."
+                val camera = if (isGlasses) "Using smart glasses camera." else if (isFallback) "Mobile back camera is in use with spoken privacy notice." else "Mobile camera fallback is disabled."
+                "Hardware status: $glasses $camera Ultrasonic radar is ${if (isGlasses) "active." else "hardware disconnected."} Microphone is active."
+            }
+            _uiState.value = _uiState.value.copy(statusText = status)
+            speak(status)
         }
-        _uiState.value = _uiState.value.copy(statusText = status)
-        speak(status)
     }
 
     fun setLanguage(lang: SupportedLanguage) {
@@ -795,6 +1456,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     override fun onCleared() {
         super.onCleared()
         autoSweepJob?.cancel()
+        repository.detachCameraPreview()
         ttsHelper?.shutdown()
         speechRecognizerHelper?.destroy()
     }

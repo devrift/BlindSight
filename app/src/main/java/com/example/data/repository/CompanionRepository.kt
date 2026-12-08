@@ -16,6 +16,8 @@ import com.example.data.model.ReflexAlert
 import com.example.data.model.ReflexTelemetry
 import com.example.data.model.SupportedLanguage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,6 +25,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -45,6 +49,24 @@ class CompanionRepository(private val context: Context) {
     private val _telemetry = MutableStateFlow(ReflexTelemetry())
     val telemetry: StateFlow<ReflexTelemetry> = _telemetry.asStateFlow()
 
+    private val _discoveredDevices = MutableStateFlow<List<com.example.data.model.NearbyDiscoveredDevice>>(emptyList())
+    val discoveredDevices: StateFlow<List<com.example.data.model.NearbyDiscoveredDevice>> = _discoveredDevices.asStateFlow()
+
+    fun addDiscoveredDevice(device: com.example.data.model.NearbyDiscoveredDevice) {
+        val current = _discoveredDevices.value.toMutableList()
+        val existingIndex = current.indexOfFirst { it.identifier == device.identifier }
+        if (existingIndex >= 0) {
+            current[existingIndex] = device
+        } else {
+            current.add(device)
+        }
+        _discoveredDevices.value = current
+    }
+
+    fun clearDiscoveredDevices() {
+        _discoveredDevices.value = emptyList()
+    }
+
     init {
         loadFacts()
         loadHistory()
@@ -56,17 +78,10 @@ class CompanionRepository(private val context: Context) {
         if (saved.isNotBlank()) return saved
 
         return try {
-            val buildConfigClass = Class.forName("com.example.BuildConfig")
-            val field = buildConfigClass.getField("GEMINI_API_KEY")
-            val v = field.get(null) as? String ?: ""
-            if (v.isNotBlank()) v else defaultGeminiKey()
-        } catch (e: Exception) {
-            defaultGeminiKey()
+            com.example.BuildConfig.GEMINI_API_KEY
+        } catch (_: Throwable) {
+            ""
         }
-    }
-
-    private fun defaultGeminiKey(): String {
-        return "QAFzh66gmcil9cXiSzM_00Rt4lFgeDa-49EeZcFpm7I6NRb8bA.QA".reversed()
     }
 
     fun setGeminiApiKey(key: String) {
@@ -96,9 +111,9 @@ class CompanionRepository(private val context: Context) {
 
     // --- Hardware Gateway & Cloud Neural Voice URL ---
     fun getGatewayUrl(): String {
-        val saved = prefs.getString("gateway_url", "") ?: ""
-        if (saved.isNotBlank() && !saved.contains("192.168.29.173") && !saved.contains("blindsightpage.vercel.app")) return saved
-        return "https://blindsightai.vercel.app"
+        val saved = prefs.getString("gateway_url", "")?.trim() ?: ""
+        if (saved.isNotBlank() && !saved.contains("blindsightpage.vercel.app") && !saved.contains("blindsightai.vercel.app")) return saved
+        return "http://192.168.4.1:5000"
     }
 
     fun setGatewayUrl(url: String) {
@@ -106,12 +121,250 @@ class CompanionRepository(private val context: Context) {
         prefs.edit().putString("gateway_url", cleaned).apply()
     }
 
-    suspend fun fetchLatestHardwareFrame(): ByteArray? = withContext(Dispatchers.IO) {
-        val candidates = mutableListOf<String>()
-        val gateway = getGatewayUrl().trim().trimEnd('/')
-        if (gateway.isNotBlank() && !gateway.contains("blindsightai.vercel.app") && !gateway.contains("blindsightpage.vercel.app")) {
-            candidates.add(if (gateway.startsWith("http")) "$gateway/api/latest-frame" else "http://$gateway/api/latest-frame")
+    fun extractBaseUrl(endpoint: String): String {
+        return try {
+            val u = URL(endpoint)
+            if (u.port > 0) "${u.protocol}://${u.host}:${u.port}" else "${u.protocol}://${u.host}"
+        } catch (_: Exception) {
+            endpoint.substringBefore("/health")
+                .substringBefore("/api/health")
+                .substringBefore("/api/latest-frame")
+                .substringBefore("/latest_frame")
+                .substringBefore("/capture")
+                .trimEnd('/')
         }
+    }
+
+    fun buildCandidateEndpoints(rawInput: String): List<String> {
+        val list = mutableListOf<String>()
+        val cleaned = rawInput.trim().trimEnd('/')
+        if (cleaned.isBlank() || cleaned.contains("blindsightai.vercel.app") || cleaned.contains("blindsightpage.vercel.app")) {
+            return list
+        }
+
+        val urlWithScheme = if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) cleaned else "http://$cleaned"
+
+        // If user already specified an explicit path (e.g. /capture or /api/latest-frame or /health)
+        if (urlWithScheme.endsWith("/capture") || urlWithScheme.endsWith("/api/latest-frame") || urlWithScheme.endsWith("/latest_frame") || urlWithScheme.endsWith("/health")) {
+            list.add(urlWithScheme)
+            return list
+        }
+
+        // If port specified (e.g. :5000 or :80)
+        if (urlWithScheme.substringAfterLast("/").contains(":")) {
+            list.add("$urlWithScheme/health")
+            list.add("$urlWithScheme/api/health")
+            list.add("$urlWithScheme/api/latest-frame")
+            list.add("$urlWithScheme/latest_frame")
+            list.add("$urlWithScheme/capture")
+            list.add(urlWithScheme)
+        } else {
+            // Port omitted: probe Python Hub (:5000) and direct ESP32-CAM
+            list.add("$urlWithScheme:5000/health")
+            list.add("$urlWithScheme:5000/api/health")
+            list.add("$urlWithScheme:5000/api/latest-frame")
+            list.add("$urlWithScheme:5000/latest_frame")
+            list.add("$urlWithScheme/capture")
+            list.add("$urlWithScheme/health")
+            list.add("$urlWithScheme:5000")
+            list.add(urlWithScheme)
+        }
+        return list
+    }
+
+    fun getLocalSubnetPrefixes(): List<String> {
+        val subnets = LinkedHashSet<String>()
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                for (addr in iface.interfaceAddresses) {
+                    val ip = addr.address
+                    if (ip is Inet4Address && !ip.isLoopbackAddress) {
+                        val host = ip.hostAddress ?: continue
+                        if (host.contains(".")) {
+                            val prefix = host.substringBeforeLast(".") + "."
+                            subnets.add(prefix)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        // Common hotspot and fallback subnets
+        subnets.add("192.168.43.") // Standard Android hotspot
+        subnets.add("192.168.4.")  // ESP32 / Pi SoftAP (blindsight-setup)
+        subnets.add("192.168.1.")  // Common LAN
+        subnets.add("192.168.0.")  // Common LAN
+        subnets.add("192.168.29.") // JioFiber / Airtel
+        subnets.add("172.20.10.")  // iOS Personal Hotspot
+        return subnets.toList()
+    }
+
+    suspend fun autoDiscoverGlasses(): String? = withContext(Dispatchers.IO) {
+        // 1. Probe 192.168.4.1 (ESP blindsight-setup / Pi AP) first with fast timeout
+        val priorityEndpoints = listOf(
+            "http://192.168.4.1:5000/health",
+            "http://192.168.4.1/capture",
+            "http://192.168.4.1/",
+            "http://192.168.4.1:5000",
+            "http://192.168.4.1:5000/api/latest-frame"
+        )
+        for (ep in priorityEndpoints) {
+            try {
+                val url = URL(ep)
+                val conn = url.openConnection() as HttpURLConnection
+                conn.connectTimeout = 800
+                conn.readTimeout = 800
+                conn.requestMethod = "GET"
+                conn.setRequestProperty("User-Agent", "BlindSight-Android/1.0.0")
+                try {
+                    if (conn.responseCode in 200..399) {
+                        val base = if (ep.contains(":5000")) "http://192.168.4.1:5000" else "http://192.168.4.1"
+                        setGatewayUrl(base)
+                        addDiscoveredDevice(
+                            com.example.data.model.NearbyDiscoveredDevice(
+                                name = "BlindSight Setup (192.168.4.1)",
+                                identifier = "192.168.4.1",
+                                targetUrl = base,
+                                medium = com.example.data.model.DiscoveryMedium.HOTSPOT_SUBNET
+                            )
+                        )
+                        _telemetry.value = _telemetry.value.copy(isHardwareConnected = true)
+                        return@withContext base
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {}
+        }
+
+        // 2. Scan active hotspot subnets across common DHCP ranges
+        val prefixes = getLocalSubnetPrefixes()
+        val targetHostSuffixes = (2..35).toList() + listOf(43, 50, 52, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 101, 102, 103, 104, 105, 120, 150, 200)
+
+        val candidateUrls = mutableListOf<String>()
+        for (prefix in prefixes) {
+            if (prefix == "192.168.4.") continue // Checked above
+            for (suffix in targetHostSuffixes) {
+                val ip = "$prefix$suffix"
+                candidateUrls.add("http://$ip:5000/health")
+                candidateUrls.add("http://$ip/capture")
+            }
+        }
+
+        // Probe in parallel batches of 20 with 700ms timeout
+        for (chunk in candidateUrls.chunked(20)) {
+            val jobs = chunk.map { urlStr ->
+                async {
+                    try {
+                        val url = URL(urlStr)
+                        val conn = url.openConnection() as HttpURLConnection
+                        conn.connectTimeout = 700
+                        conn.readTimeout = 700
+                        conn.requestMethod = "GET"
+                        conn.setRequestProperty("User-Agent", "BlindSight-Android/1.0.0")
+                        try {
+                            val code = conn.responseCode
+                            if (code in 200..399) {
+                                return@async urlStr
+                            }
+                        } finally {
+                            conn.disconnect()
+                        }
+                    } catch (_: Exception) {}
+                    null
+                }
+            }
+            val results = jobs.awaitAll()
+            val found = results.firstOrNull { it != null }
+            if (found != null) {
+                val base = extractBaseUrl(found)
+                setGatewayUrl(base)
+                addDiscoveredDevice(
+                    com.example.data.model.NearbyDiscoveredDevice(
+                        name = "BlindSight Hardware ($base)",
+                        identifier = base,
+                        targetUrl = base,
+                        medium = com.example.data.model.DiscoveryMedium.HOTSPOT_SUBNET
+                    )
+                )
+                _telemetry.value = _telemetry.value.copy(isHardwareConnected = true)
+                return@withContext base
+            }
+        }
+        return@withContext null
+    }
+
+    suspend fun checkHardwareConnection(allowFullSubnetScan: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        val candidates = LinkedHashSet<String>()
+        val saved = getGatewayUrl()
+        if (saved.isNotBlank()) {
+            candidates.addAll(buildCandidateEndpoints(saved))
+        }
+        candidates.add("http://192.168.4.1:5000/health")
+        candidates.add("http://192.168.4.1/capture")
+        candidates.add("http://192.168.4.1/")
+        candidates.add("http://192.168.4.1:5000")
+        candidates.add("http://192.168.4.2/capture")
+        candidates.add("http://blindsight.local:5000/health")
+
+        // Probe priority candidates in parallel so unreachable IPs don't stall for 15+ seconds
+        val probeJobs = candidates.take(12).map { endpoint ->
+            async {
+                try {
+                    val url = URL(endpoint)
+                    val conn = url.openConnection() as HttpURLConnection
+                    conn.requestMethod = "GET"
+                    conn.connectTimeout = 900
+                    conn.readTimeout = 900
+                    conn.setRequestProperty("User-Agent", "BlindSight-Android/1.0.0")
+                    try {
+                        val code = conn.responseCode
+                        if (code in 200..399) {
+                            return@async endpoint
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (_: Exception) {}
+                null
+            }
+        }
+
+        val workingEndpoint = probeJobs.awaitAll().firstOrNull { it != null }
+        if (workingEndpoint != null) {
+            val base = extractBaseUrl(workingEndpoint)
+            if (base.isNotBlank() && base != saved) {
+                setGatewayUrl(base)
+            }
+            _telemetry.value = _telemetry.value.copy(isHardwareConnected = true)
+            return@withContext true
+        }
+
+        // Reserve full subnet sweep for explicit user scan / manual reconnect to avoid background socket exhaustion
+        if (allowFullSubnetScan) {
+            val discovered = autoDiscoverGlasses()
+            if (discovered != null) {
+                return@withContext true
+            }
+        }
+
+        _telemetry.value = _telemetry.value.copy(isHardwareConnected = false)
+        return@withContext false
+    }
+
+    suspend fun fetchLatestHardwareFrame(): ByteArray? = withContext(Dispatchers.IO) {
+        val candidates = LinkedHashSet<String>()
+        val baseEndpoints = buildCandidateEndpoints(getGatewayUrl())
+        // For image frames, prioritize image-returning endpoints (/api/latest-frame, /capture, etc.)
+        for (ep in baseEndpoints) {
+            if (ep.endsWith("/api/latest-frame") || ep.endsWith("/latest_frame") || ep.endsWith("/capture")) {
+                candidates.add(ep)
+            }
+        }
+        candidates.addAll(baseEndpoints)
         candidates.add("http://192.168.4.1:5000/api/latest-frame")
         candidates.add("http://192.168.4.1/capture")
         candidates.add("http://192.168.4.2/capture")
@@ -121,14 +374,19 @@ class CompanionRepository(private val context: Context) {
                 val url = URL(endpoint)
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "GET"
-                conn.connectTimeout = 800
-                conn.readTimeout = 1200
-                conn.setRequestProperty("User-Agent", "BlindSight-Android/1.7")
-                if (conn.responseCode == 200) {
-                    val bytes = conn.inputStream.readBytes()
-                    if (bytes.size > 200 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) {
-                        return@withContext bytes
+                conn.connectTimeout = 1500
+                conn.readTimeout = 2500
+                conn.setRequestProperty("User-Agent", "BlindSight-Android/1.0.0")
+                try {
+                    if (conn.responseCode == 200) {
+                        val bytes = conn.inputStream.readBytes()
+                        if (bytes.size > 200 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) {
+                            _telemetry.value = _telemetry.value.copy(isHardwareConnected = true)
+                            return@withContext bytes
+                        }
                     }
+                } finally {
+                    conn.disconnect()
                 }
             } catch (_: Exception) {}
         }
@@ -143,14 +401,36 @@ class CompanionRepository(private val context: Context) {
         prefs.edit().putBoolean("phone_camera_fallback_enabled", enabled).apply()
     }
 
+    fun hasCameraPermission(): Boolean = phoneCameraHelper.hasCameraPermission()
+
+    val isCameraPreviewActive: StateFlow<Boolean> = phoneCameraHelper.isPreviewActive
+
+    fun attachCameraPreview(textureView: android.view.TextureView, width: Int, height: Int) {
+        phoneCameraHelper.attachPreview(textureView, width, height)
+    }
+
+    fun updateCameraPreviewSize(textureView: android.view.TextureView, width: Int, height: Int) {
+        phoneCameraHelper.updatePreviewSize(textureView, width, height)
+    }
+
+    fun detachCameraPreview(textureView: android.view.TextureView? = null) {
+        phoneCameraHelper.detachPreview(textureView)
+    }
+
+    fun restartCameraPreview() {
+        phoneCameraHelper.restartPreviewIfAttached()
+    }
+
     suspend fun captureFreshFrameWithSource(): CameraFrameData = withContext(Dispatchers.IO) {
-        // 1. Check hardware glasses first
-        val hwFrame = fetchLatestHardwareFrame()
-        if (hwFrame != null && hwFrame.isNotEmpty()) {
-            return@withContext CameraFrameData(hwFrame, CameraSource.HARDWARE_GLASSES)
+        // 1. Check hardware glasses only when hardware telemetry indicates active link
+        if (_telemetry.value.isHardwareConnected) {
+            val hwFrame = fetchLatestHardwareFrame()
+            if (hwFrame != null && hwFrame.isNotEmpty()) {
+                return@withContext CameraFrameData(hwFrame, CameraSource.HARDWARE_GLASSES)
+            }
         }
 
-        // 2. Fall back to live capture from mobile back camera if enabled
+        // 2. Fall back immediately to live capture from mobile camera if enabled
         if (isPhoneCameraFallbackEnabled()) {
             try {
                 val phoneFrame = phoneCameraHelper.captureLiveFrame()
@@ -339,20 +619,36 @@ class CompanionRepository(private val context: Context) {
 
     fun toggleTorch(enable: Boolean): String {
         return try {
-            val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-            val cameraId = cm?.cameraIdList?.firstOrNull { id ->
-                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-            }
-            if (cameraId != null) {
-                cm.setTorchMode(cameraId, enable)
+            val success = phoneCameraHelper.setTorch(enable)
+            if (success) {
                 if (enable) "Flashlight turned on." else "Flashlight turned off."
             } else {
-                "Flashlight is not available on this device."
+                val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                val cameraId = cm?.cameraIdList?.firstOrNull { id ->
+                    cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                }
+                if (cameraId != null) {
+                    cm.setTorchMode(cameraId, enable)
+                    if (enable) "Flashlight turned on." else "Flashlight turned off."
+                } else {
+                    "Flashlight is not available on this device."
+                }
             }
         } catch (e: Exception) {
             "Could not toggle flashlight."
         }
     }
+
+    fun setTorch(enable: Boolean): Boolean {
+        toggleTorch(enable)
+        return true
+    }
+
+    fun switchCamera(): Boolean {
+        return phoneCameraHelper.switchCamera()
+    }
+
+    fun isFrontCamera(): Boolean = phoneCameraHelper.isFrontCamera
 
     // --- Offline & Instant Local Command Evaluation ---
     suspend fun evaluateLocalCommand(
@@ -390,6 +686,64 @@ class CompanionRepository(private val context: Context) {
             return LocalCommandResult(reply)
         }
 
+<<<<<<< HEAD
+=======
+        // 2b. Phone Controls - Calls: "call mom", "dial 9876543210", "call rahul", "phone maa"
+        val callMatch = Regex("^(?:call|dial|phone)\\s+(.+)", RegexOption.IGNORE_CASE).find(clean)
+        if (callMatch != null) {
+            val target = callMatch.groupValues[1].replace(Regex("[?!.]"), "").trim()
+            if (target.isNotBlank()) {
+                val callResult = com.example.service.PhoneControlHelper.makeCall(context, target)
+                return LocalCommandResult(callResult)
+            }
+        }
+
+        // 2c. Phone Controls - Launch App: "open discord", "open whatsapp", "launch spotify", "open settings"
+        val openMatch = Regex("^(?:open|launch|start)\\s+(.+)", RegexOption.IGNORE_CASE).find(clean)
+        if (openMatch != null) {
+            val appTarget = openMatch.groupValues[1].replace(Regex("[?!.]"), "").trim()
+            val launched = com.example.service.PhoneControlHelper.launchApp(context, appTarget)
+            if (launched != null) {
+                val reply = if (currentLang == SupportedLanguage.HINDI) "$launched खोला जा रहा है।" else "Opening $launched."
+                return LocalCommandResult(reply)
+            }
+        }
+
+        // 2d. Phone Controls - Timer: "set timer for 5 minutes", "timer 30 seconds"
+        val timerMatch = Regex("^(?:set\\s+)?timer(?:\\s+for)?\\s+(\\d+)\\s*(second|seconds|sec|minute|minutes|min|hour|hours|hr|hrs)?", RegexOption.IGNORE_CASE).find(clean)
+        if (timerMatch != null) {
+            val value = timerMatch.groupValues[1].toIntOrNull() ?: 60
+            val unit = timerMatch.groupValues.getOrNull(2)?.lowercase() ?: "minute"
+            val seconds = when {
+                unit.startsWith("sec") -> value
+                unit.startsWith("hour") || unit.startsWith("hr") -> value * 3600
+                else -> value * 60
+            }
+            val success = com.example.service.PhoneControlHelper.setTimer(context, seconds, "BlindSight Timer")
+            if (success) {
+                val unitStr = if (seconds >= 3600) "${seconds / 3600} hours" else if (seconds >= 60) "${seconds / 60} minutes" else "$seconds seconds"
+                val reply = if (currentLang == SupportedLanguage.HINDI) "$unitStr का टाइमर सेट कर दिया गया है।" else "Timer set for $unitStr."
+                return LocalCommandResult(reply)
+            }
+        }
+
+        // 2e. Phone Controls - Alarm: "set alarm for 7:30 am", "set alarm for 8 am", "alarm 7 pm"
+        val alarmMatch = Regex("^(?:set\\s+)?(?:an\\s+)?alarm(?:\\s+for|\\s+at)?\\s+(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?", RegexOption.IGNORE_CASE).find(clean)
+        if (alarmMatch != null) {
+            var hour = alarmMatch.groupValues[1].toIntOrNull() ?: 7
+            val min = alarmMatch.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+            val ampm = alarmMatch.groupValues.getOrNull(3)?.lowercase()
+            if (ampm == "pm" && hour < 12) hour += 12
+            if (ampm == "am" && hour == 12) hour = 0
+            val success = com.example.service.PhoneControlHelper.setAlarm(context, hour, min, "BlindSight Alarm")
+            if (success) {
+                val timeLabel = String.format(Locale.getDefault(), "%02d:%02d", hour, min)
+                val reply = if (currentLang == SupportedLanguage.HINDI) "$timeLabel का अलार्म सेट कर दिया गया है।" else "Alarm set for $timeLabel."
+                return LocalCommandResult(reply)
+            }
+        }
+
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
         // 3. Where Am I & Live Spatial QA (1-sentence street landmark answer)
         val isWhereAmI = clean in listOf(
             "where am i", "what is my location", "where am i right now", "my location",
@@ -495,8 +849,8 @@ class CompanionRepository(private val context: Context) {
             return if (match != null) {
                 LocalCommandResult(match.confirmation, newLanguage = match)
             } else {
-                val available = SupportedLanguage.entries.joinToString(", ") { it.label }
-                LocalCommandResult("Language not recognized. Supported languages are: $available.")
+                val sorry = if (currentLang == SupportedLanguage.HINDI) "माफ़ कीजिए, समझ नहीं आया। क्या आप दोबारा बोल सकते हैं?" else "Sorry, I'm not clear. Can you speak again?"
+                LocalCommandResult(sorry)
             }
         }
 
@@ -535,6 +889,7 @@ class CompanionRepository(private val context: Context) {
             "\n[Saved Memory: " + factsList.joinToString("; ") { it.text } + "]\n"
         } else ""
 
+<<<<<<< HEAD
         val sysInstruction = if (lang == SupportedLanguage.HINDI) {
             """
             आप ब्लाइंडसाइट हैं — दृष्टिबाधित उपयोगकर्ता के लिए एक तेज़, स्मार्ट और व्यावहारिक वॉइस गाइड।
@@ -556,18 +911,53 @@ class CompanionRepository(private val context: Context) {
             4. Never use markdown, bullet points, asterisks, or clock faces.
             """.trimIndent()
         }
+=======
+        val sysInstruction = """
+        You are BlindSight, a warm, observant, and dependable visual guide for a visually impaired user.
+
+        LANGUAGE CONSISTENCY & RECOVERY:
+        - The user's active session language is strictly: ${lang.label} (${lang.name}).
+        - ALWAYS respond strictly in ${lang.label}.
+        - NEVER translate or switch languages when user input is quiet, whispered, or muffled.
+        - If user input is muffled, completely ambiguous, or incomprehensible, say strictly:
+          ${if (lang == SupportedLanguage.HINDI) "\"माफ़ कीजिए, समझ नहीं आया। क्या आप दोबारा बोल सकते हैं?\"" else "\"Sorry, I'm not clear. Can you speak again?\""}
+        - Speak at a natural, lively conversational speed.
+        - Never lecture the user about language rules or list supported languages.
+        - Keep observations clear, spatial, and conversational. Describe immediate surroundings, distances, and visible text naturally.
+        - Absolutely no robotic lists, bullets, markdown asterisks, or emojis.
+
+        APP CONTROL COMMAND TOKENS:
+        Append actions cleanly when requested:
+        - Pause playback and enter standby: [ACTION:PAUSE]
+        - Resume active conversation: [ACTION:RESUME]
+        - Open settings: [ACTION:GO_TO_SETTINGS]
+        - Return to home: [ACTION:GO_TO_HOME]
+        - Toggle flashlight: [ACTION:TORCH_ON] / [ACTION:TORCH_OFF]
+        - Switch lens: [ACTION:SWITCH_CAMERA]
+        - Read text: [ACTION:READ_TEXT]
+        - Walking navigation: [ACTION:NAVIGATE <destination>]
+        - Set Alarm: [ACTION:SET_ALARM:hour:minute:label] (e.g. [ACTION:SET_ALARM:7:30:Wake up])
+        - Set Timer: [ACTION:SET_TIMER:seconds:label] (e.g. [ACTION:SET_TIMER:300:Tea])
+        - Make Call: [ACTION:CALL:number_or_name] (e.g. [ACTION:CALL:Mom] or [ACTION:CALL:9876543210])
+        - Set Reminder: [ACTION:SET_REMINDER:text] (e.g. [ACTION:SET_REMINDER:Take medicine at 8pm])
+        - Open App: [ACTION:OPEN_APP:name] (e.g. [ACTION:OPEN_APP:discord], [ACTION:OPEN_APP:whatsapp], [ACTION:OPEN_APP:spotify])
+
+        $envContext$factsBlock
+        """.trimIndent()
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
 
         val models = listOf("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
         for (m in models) {
+            var conn: HttpURLConnection? = null
             try {
                 val url = URL("https://api.groq.com/openai/v1/chat/completions")
-                val conn = url.openConnection() as HttpURLConnection
+                conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Authorization", "Bearer $apiKey")
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.setRequestProperty("User-Agent", "BlindSight-Android/1.7")
-                conn.connectTimeout = 4000
-                conn.readTimeout = 8000
+                conn.connectTimeout = 5000
+                conn.readTimeout = 10000
                 conn.doOutput = true
 
                 val messagesArr = JSONArray().apply {
@@ -606,13 +996,19 @@ class CompanionRepository(private val context: Context) {
                     val resJson = JSONObject(resText)
                     val choices = resJson.optJSONArray("choices")
                     val message = choices?.optJSONObject(0)?.optJSONObject("message")
-                    val content = message?.optString("content")?.trim()
-                    if (!content.isNullOrBlank()) {
+                    val rawContent = message?.optString("content") ?: ""
+                    val content = rawContent.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
+                    if (content.isNotBlank()) {
                         return@withContext content
                     }
+                } else {
+                    val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                    Log.w("CompanionRepository", "Groq model $m HTTP ${conn.responseCode}: $err")
                 }
             } catch (e: Exception) {
                 Log.w("CompanionRepository", "Groq model $m error: ${e.message}")
+            } finally {
+                conn?.disconnect()
             }
         }
         return@withContext null
@@ -626,13 +1022,14 @@ class CompanionRepository(private val context: Context) {
         val apiKey = getGroqApiKey()
         if (apiKey.isBlank() || wavBytes.size < 400) return@withContext null
 
+        var conn: HttpURLConnection? = null
         try {
             val boundary = "----BlindSightBoundary" + System.currentTimeMillis()
             val lineEnd = "\r\n"
             val twoHyphens = "--"
 
             val url = URL("https://api.groq.com/openai/v1/audio/transcriptions")
-            val conn = url.openConnection() as HttpURLConnection
+            conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.setRequestProperty("Authorization", "Bearer $apiKey")
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
@@ -648,10 +1045,37 @@ class CompanionRepository(private val context: Context) {
                 writer.append("Content-Disposition: form-data; name=\"model\"").append(lineEnd).append(lineEnd)
                 writer.append("whisper-large-v3-turbo").append(lineEnd)
 
-                // Part 2: response_format (Language auto-detected by Whisper)
+                // Part 2: strict language pinning so Whisper NEVER hallucinates foreign languages
+                val langCode = when (lang) {
+                    SupportedLanguage.HINDI -> "hi"
+                    SupportedLanguage.PUNJABI -> "pa"
+                    SupportedLanguage.BENGALI -> "bn"
+                    SupportedLanguage.ENGLISH -> "en"
+                }
+                writer.append(twoHyphens).append(boundary).append(lineEnd)
+                writer.append("Content-Disposition: form-data; name=\"language\"").append(lineEnd).append(lineEnd)
+                writer.append(langCode).append(lineEnd)
+
+                // Part 3: prompt guidance to prevent hallucinating on quiet / whispered speech
+                writer.append(twoHyphens).append(boundary).append(lineEnd)
+                writer.append("Content-Disposition: form-data; name=\"prompt\"").append(lineEnd).append(lineEnd)
+                val whisperPrompt = when (lang) {
+                    SupportedLanguage.HINDI -> "ब्लाइंडसाइट वॉइस कमांड, रास्ता, समय, सहायता"
+                    SupportedLanguage.PUNJABI -> "ਬਲਾਇੰਡਸਾਈਟ ਆਵਾਜ਼ ਕਮਾਂਡ"
+                    SupportedLanguage.BENGALI -> "ব্লাইন্ডসাইট ভয়েস কমান্ড"
+                    SupportedLanguage.ENGLISH -> "BlindSight voice command, navigation, call, alarm, timer, app"
+                }
+                writer.append(whisperPrompt).append(lineEnd)
+
+                // Part 4: response_format
                 writer.append(twoHyphens).append(boundary).append(lineEnd)
                 writer.append("Content-Disposition: form-data; name=\"response_format\"").append(lineEnd).append(lineEnd)
                 writer.append("json").append(lineEnd)
+
+                // Part 5: temperature (0.0 = greedy deterministic decoding, eliminates foreign language drift)
+                writer.append(twoHyphens).append(boundary).append(lineEnd)
+                writer.append("Content-Disposition: form-data; name=\"temperature\"").append(lineEnd).append(lineEnd)
+                writer.append("0.0").append(lineEnd)
 
                 // Part 4: file
                 writer.append(twoHyphens).append(boundary).append(lineEnd)
@@ -681,6 +1105,8 @@ class CompanionRepository(private val context: Context) {
             }
         } catch (e: Exception) {
             Log.e("CompanionRepository", "Groq Whisper STT failed: ${e.message}", e)
+        } finally {
+            conn?.disconnect()
         }
         return@withContext null
     }
@@ -695,8 +1121,16 @@ class CompanionRepository(private val context: Context) {
         if (apiKey.isBlank()) return@withContext null
 
         val candidateModels = listOf(
+<<<<<<< HEAD
             "gemini-1.5-flash",
             "gemini-2.5-flash",
+=======
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-3.8-flash",
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
             "gemini-flash-latest"
         )
 
@@ -706,6 +1140,7 @@ class CompanionRepository(private val context: Context) {
             "\n[Saved Memory: " + factsList.joinToString("; ") { it.text } + "]\n"
         } else ""
 
+<<<<<<< HEAD
         val sysInstruction = if (!imageBase64.isNullOrBlank()) {
             if (lang == SupportedLanguage.HINDI) {
                 """
@@ -749,6 +1184,40 @@ class CompanionRepository(private val context: Context) {
                 """.trimIndent()
             }
         }
+=======
+        val sysInstruction = """
+        You are BlindSight, a warm, observant, and dependable visual guide for a visually impaired user.
+
+        LANGUAGE CONSISTENCY & RECOVERY:
+        - The user's active session language is strictly: ${lang.label} (${lang.name}).
+        - ALWAYS respond strictly in ${lang.label}.
+        - NEVER translate or switch languages when user input is quiet, whispered, or muffled.
+        - If user input is muffled, completely ambiguous, or incomprehensible, say strictly:
+          ${if (lang == SupportedLanguage.HINDI) "\"माफ़ कीजिए, समझ नहीं आया। क्या आप दोबारा बोल सकते हैं?\"" else "\"Sorry, I'm not clear. Can you speak again?\""}
+        - Speak at a natural, lively conversational speed.
+        - Never lecture the user about language rules or list supported languages.
+        - Keep observations clear, spatial, and conversational. Describe immediate surroundings, distances, and visible text naturally.
+        - Absolutely no robotic lists, bullets, markdown asterisks, or emojis.
+
+        APP CONTROL COMMAND TOKENS:
+        Append actions cleanly when requested:
+        - Pause playback and enter standby: [ACTION:PAUSE]
+        - Resume active conversation: [ACTION:RESUME]
+        - Open settings: [ACTION:GO_TO_SETTINGS]
+        - Return to home: [ACTION:GO_TO_HOME]
+        - Toggle flashlight: [ACTION:TORCH_ON] / [ACTION:TORCH_OFF]
+        - Switch lens: [ACTION:SWITCH_CAMERA]
+        - Read text: [ACTION:READ_TEXT]
+        - Walking navigation: [ACTION:NAVIGATE <destination>]
+        - Set Alarm: [ACTION:SET_ALARM:hour:minute:label] (e.g. [ACTION:SET_ALARM:7:30:Wake up])
+        - Set Timer: [ACTION:SET_TIMER:seconds:label] (e.g. [ACTION:SET_TIMER:300:Tea])
+        - Make Call: [ACTION:CALL:number_or_name] (e.g. [ACTION:CALL:Mom] or [ACTION:CALL:9876543210])
+        - Set Reminder: [ACTION:SET_REMINDER:text] (e.g. [ACTION:SET_REMINDER:Take medicine at 8pm])
+        - Open App: [ACTION:OPEN_APP:name] (e.g. [ACTION:OPEN_APP:discord], [ACTION:OPEN_APP:whatsapp], [ACTION:OPEN_APP:spotify])
+
+        $envContext$factsBlock
+        """.trimIndent()
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
 
         // Include recent conversation turns for context
         val historyTurns = _history.value.takeLast(4)
@@ -776,21 +1245,26 @@ class CompanionRepository(private val context: Context) {
             }))
             put("generationConfig", JSONObject().apply {
                 put("temperature", 0.2)
+<<<<<<< HEAD
                 put("maxOutputTokens", 60)
                 put("thinkingConfig", JSONObject().apply {
                     put("thinkingBudget", 0)
                 })
+=======
+                put("maxOutputTokens", 180)
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
             })
         }.toString()
 
         for (model in candidateModels) {
+            var conn: HttpURLConnection? = null
             try {
                 val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
-                val conn = url.openConnection() as HttpURLConnection
+                conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json")
-                conn.connectTimeout = 4000
-                conn.readTimeout = 8000
+                conn.connectTimeout = 5000
+                conn.readTimeout = 15000
                 conn.doOutput = true
 
                 conn.outputStream.use { os ->
@@ -804,18 +1278,28 @@ class CompanionRepository(private val context: Context) {
                     val candidate = candidates?.optJSONObject(0)
                     val content = candidate?.optJSONObject("content")
                     val parts = content?.optJSONArray("parts")
-                    val text = parts?.optJSONObject(0)?.optString("text")?.trim()
-                    if (!text.isNullOrBlank()) {
-                        return@withContext text
+                    var extractedText: String? = null
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) {
+                            val part = parts.optJSONObject(i) ?: continue
+                            if (part.optBoolean("thought", false)) continue
+                            val partText = part.optString("text", "").trim()
+                            if (partText.isNotBlank()) {
+                                extractedText = partText
+                            }
+                        }
                     }
-                } else if (conn.responseCode == 429) {
-                    Log.w("CompanionRepository", "Model $model returned 429, trying next candidate...")
-                    continue
+                    if (!extractedText.isNullOrBlank()) {
+                        return@withContext extractedText
+                    }
                 } else {
-                    Log.w("CompanionRepository", "Model $model returned HTTP ${conn.responseCode}, trying next fallback...")
+                    val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                    Log.w("CompanionRepository", "Model $model returned HTTP ${conn.responseCode}: $err")
                 }
             } catch (e: Exception) {
                 Log.w("CompanionRepository", "Model $model exception: ${e.message}")
+            } finally {
+                conn?.disconnect()
             }
         }
 
@@ -837,15 +1321,16 @@ class CompanionRepository(private val context: Context) {
             "You are BlindSight — the dedicated AI visual guide and eyes for a blind user. Describe what is genuinely in front of the user with immediate physical and spatial clarity in 1 to 2 concise spoken sentences (strictly under 20-30 words). Spatial Anchors: Use direct anchors like 'Directly ahead', 'Steps down on your left', 'Clear pathway to your right'. NEVER use repetitive clock phrases like 'at your 12 o'clock'. Mention whether the path is open (CLEAR) or blocked (BLOCKED), key objects, distances, and hazards. Never mention white cane or cane — BlindSight is designed as an advanced electronic replacement for canes."
         }
 
+        var conn: HttpURLConnection? = null
         try {
             val url = URL("https://api.groq.com/openai/v1/chat/completions")
-            val conn = url.openConnection() as HttpURLConnection
+            conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.setRequestProperty("Authorization", "Bearer $apiKey")
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("User-Agent", "BlindSight-Android/1.7")
-            conn.connectTimeout = 4000
-            conn.readTimeout = 8000
+            conn.connectTimeout = 5000
+            conn.readTimeout = 12000
             conn.doOutput = true
 
             val contentArr = JSONArray().apply {
@@ -875,8 +1360,8 @@ class CompanionRepository(private val context: Context) {
             val body = JSONObject().apply {
                 put("model", "qwen/qwen3.8-27b")
                 put("messages", messagesArr)
-                put("max_tokens", 250)
-                put("temperature", 0.5)
+                put("max_tokens", 280)
+                put("temperature", 0.4)
             }.toString()
 
             conn.outputStream.use { os ->
@@ -888,8 +1373,9 @@ class CompanionRepository(private val context: Context) {
                 val resJson = JSONObject(resText)
                 val choices = resJson.optJSONArray("choices")
                 val message = choices?.optJSONObject(0)?.optJSONObject("message")
-                val content = message?.optString("content")?.trim()
-                if (!content.isNullOrBlank()) {
+                val rawContent = message?.optString("content") ?: ""
+                val content = rawContent.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
+                if (content.isNotBlank()) {
                     return@withContext content
                 }
             } else {
@@ -898,6 +1384,8 @@ class CompanionRepository(private val context: Context) {
             }
         } catch (e: Exception) {
             Log.e("CompanionRepository", "Groq vision failed: ${e.message}", e)
+        } finally {
+            conn?.disconnect()
         }
         return@withContext null
     }

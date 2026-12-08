@@ -87,6 +87,10 @@ class LocationWeatherHelper(private val context: Context) : LocationListener, Se
         }
     }
 
+<<<<<<< HEAD
+=======
+    @Suppress("DEPRECATION")
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
     override fun onSensorChanged(event: SensorEvent?) {
         if (event == null) return
         if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
@@ -204,20 +208,24 @@ class LocationWeatherHelper(private val context: Context) : LocationListener, Se
         try {
             val url = URL("https://ipwho.is/")
             val conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 3000
-            conn.readTimeout = 3000
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 BlindSight-Android")
-            if (conn.responseCode == 200) {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(body)
-                if (json.optBoolean("success", true)) {
-                    val lat = json.optDouble("latitude", Double.NaN)
-                    val lon = json.optDouble("longitude", Double.NaN)
-                    if (!lat.isNaN() && !lon.isNaN() && lat != 0.0) {
-                        return@withContext Pair(lat, lon)
+            try {
+                conn.requestMethod = "GET"
+                conn.connectTimeout = 3000
+                conn.readTimeout = 3000
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 BlindSight-Android")
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(body)
+                    if (json.optBoolean("success", true)) {
+                        val lat = json.optDouble("latitude", Double.NaN)
+                        val lon = json.optDouble("longitude", Double.NaN)
+                        if (!lat.isNaN() && !lon.isNaN() && lat != 0.0) {
+                            return@withContext Pair(lat, lon)
+                        }
                     }
                 }
+            } finally {
+                conn.disconnect()
             }
         } catch (e: Exception) {
             Log.w(tag, "ipwho.is fallback unavailable: ${e.message}")
@@ -227,17 +235,21 @@ class LocationWeatherHelper(private val context: Context) : LocationListener, Se
         try {
             val url = URL("http://ip-api.com/json")
             val conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 3000
-            conn.readTimeout = 3000
-            if (conn.responseCode == 200) {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(body)
-                val lat = json.optDouble("lat", Double.NaN)
-                val lon = json.optDouble("lon", Double.NaN)
-                if (!lat.isNaN() && !lon.isNaN()) {
-                    return@withContext Pair(lat, lon)
+            try {
+                conn.requestMethod = "GET"
+                conn.connectTimeout = 3000
+                conn.readTimeout = 3000
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(body)
+                    val lat = json.optDouble("lat", Double.NaN)
+                    val lon = json.optDouble("lon", Double.NaN)
+                    if (!lat.isNaN() && !lon.isNaN()) {
+                        return@withContext Pair(lat, lon)
+                    }
                 }
+            } finally {
+                conn.disconnect()
             }
         } catch (_: Exception) {}
 
@@ -395,31 +407,35 @@ class LocationWeatherHelper(private val context: Context) : LocationListener, Se
             val endpoint = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current_weather=true"
             val url = URL(endpoint)
             val conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 4000
-            conn.readTimeout = 5000
-            conn.setRequestProperty("User-Agent", "BlindSight-App/1.7")
+            try {
+                conn.requestMethod = "GET"
+                conn.connectTimeout = 4000
+                conn.readTimeout = 5000
+                conn.setRequestProperty("User-Agent", "BlindSight-App/1.7")
 
-            if (conn.responseCode == 200) {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(body)
-                val cw = json.optJSONObject("current_weather")
-                if (cw != null) {
-                    val temp = cw.optDouble("temperature", 22.0)
-                    val code = cw.optInt("weathercode", 0)
-                    val wind = cw.optDouble("windspeed", 5.0)
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(body)
+                    val cw = json.optJSONObject("current_weather")
+                    if (cw != null) {
+                        val temp = cw.optDouble("temperature", 22.0)
+                        val code = cw.optInt("weathercode", 0)
+                        val wind = cw.optDouble("windspeed", 5.0)
 
-                    val data = WeatherData(
-                        temperatureC = temp,
-                        weatherCode = code,
-                        windSpeed = wind,
-                        cityName = addr.city,
-                        countryName = addr.country,
-                        timestamp = now
-                    )
-                    cachedWeather = data
-                    return@withContext data
+                        val data = WeatherData(
+                            temperatureC = temp,
+                            weatherCode = code,
+                            windSpeed = wind,
+                            cityName = addr.city,
+                            countryName = addr.country,
+                            timestamp = now
+                        )
+                        cachedWeather = data
+                        return@withContext data
+                    }
                 }
+            } finally {
+                conn.disconnect()
             }
         } catch (e: Exception) {
             Log.w(tag, "Weather fetch error: ${e.message}")

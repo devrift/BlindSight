@@ -1,6 +1,13 @@
 {
+<<<<<<< HEAD
   "versionCode": 18,
   "versionName": "1.8.1",
   "apkUrl": "https://blindsightai.vercel.app/BlindSight-testing.apk",
   "releaseNotes": "v1.8.1 Production Fix: Real-time turn-by-turn Google Maps walking navigation intent, instant street-level 'Where am I?' landmark spatial QA, and native audio hardware noise cancellation."
+=======
+  "versionCode": 40,
+  "versionName": "1.0.0",
+  "apkUrl": "https://blindsightai.vercel.app/BlindSight-v1.0.0.apk",
+  "releaseNotes": "BlindSight v1.0.0 Build 40: Upgraded Gemini and Groq vision/chat API models and timeout handling, added live TextureView phone camera preview on Home screen alongside Ally companion orb, fixed header lens switch button and OCR vision pipeline, and improved guidance card readability."
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
 }

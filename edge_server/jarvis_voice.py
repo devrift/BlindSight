@@ -75,7 +75,7 @@ VOICE_MAP = {
 SVARA_URL = os.getenv("SVARA_URL", "http://localhost:8000/v1/audio/speech")
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434/api/chat")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 
 import unicodedata
@@ -146,9 +146,9 @@ class JarvisVoiceAssistant:
                 if self._whisper_model is None:
                     try:
                         from faster_whisper import WhisperModel
-                        print("[JarvisVoice] 🧠 Loading offline Faster-Whisper (tiny, int8)...")
+                        print("[JarvisVoice] Loading offline Faster-Whisper (tiny, int8)...")
                         self._whisper_model = WhisperModel("tiny", device="cpu", compute_type="int8")
-                        print("[JarvisVoice] ✅ Faster-Whisper ready for offline STT fallback.")
+                        print("[JarvisVoice] Faster-Whisper ready for offline STT fallback.")
                     except Exception as e:
                         print(f"[JarvisVoice] Faster-Whisper init notice: {e}")
         return self._whisper_model
@@ -360,11 +360,11 @@ class JarvisVoiceAssistant:
             return ""
         try:
             candidate_models = [
-                "gemini-3.5-transcribe",
                 GEMINI_MODEL,
-                "gemini-3-flash-preview",
+                "gemini-3.5-flash-lite",
+                "gemini-flash-lite-latest",
                 "gemini-3.5-flash",
-                "gemini-3.8-flash"
+                "gemini-3.1-flash-lite"
             ]
             seen = set()
             models_to_try = [m for m in candidate_models if m and not (m in seen or seen.add(m))]
@@ -392,20 +392,18 @@ class JarvisVoiceAssistant:
                     }],
                     "generationConfig": {
                         "temperature": 0.0,
-                        "maxOutputTokens": 100,
-                        "thinkingConfig": {
-                            "thinkingBudget": 0
-                        }
+                        "maxOutputTokens": 120
                     }
                 }
-                resp = requests.post(url, json=payload, timeout=8)
+                resp = requests.post(url, json=payload, timeout=15)
                 if resp.status_code == 200:
                     data = resp.json()
                     candidates = data.get("candidates", [])
                     if candidates:
                         parts = candidates[0].get("content", {}).get("parts", [])
-                        if parts:
-                            text = parts[0].get("text", "").strip()
+                        non_thought = [p.get("text", "").strip() for p in parts if not p.get("thought") and p.get("text", "").strip()]
+                        if non_thought:
+                            text = non_thought[-1]
                             if text.lower() in ("(silence)", "none", "no speech", "silence", "no audio"):
                                 return ""
                             return clean_phonetic_substitutions(text)
@@ -466,14 +464,80 @@ class JarvisVoiceAssistant:
                         "temperature": 0.7,
                         "max_tokens": 600
                     },
-                    timeout=5.0
+                    timeout=10.0
                 )
                 if r.ok:
-                    ans = r.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                    raw_ans = r.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+                    ans = re.sub(r"<think>[\s\S]*?</think>", "", raw_ans, flags=re.IGNORECASE).strip()
                     if ans:
                         return ans
             except Exception as e:
                 print(f"[BlindSight] Groq model {m} notice: {e}")
+        return None
+
+    def query_groq_vision(
+        self,
+        prompt: str,
+        image_path: Optional[Path] = None,
+        vision_context: str = "",
+        lang: str = "en"
+    ) -> Optional[str]:
+        """Query Groq ultra-fast multimodal vision model (qwen/qwen3.8-27b)."""
+        key = os.getenv("GROQ_API_KEY", "").strip()
+        if not key or not image_path or not image_path.is_file():
+            return None
+        try:
+            with open(image_path, "rb") as f:
+                img_bytes = f.read()
+            if len(img_bytes) < 200:
+                return None
+            img_b64 = base64.b64encode(img_bytes).decode("utf-8")
+        except Exception as e:
+            print(f"[BlindSight] Groq vision image read notice: {e}")
+            return None
+
+        sys_prompt = (
+            "You are BlindSight, an assistive navigation companion for a blind or visually impaired user. "
+            "Describe ONLY what is physically visible in the image in 1 to 2 calm, direct, concise spoken sentences. "
+            "Use direct directions ('Straight ahead', 'To your left', 'To your right'), never clock numbers."
+        )
+        if lang == "hi":
+            sys_prompt += " सरल और स्वाभाविक हिंदी में सीधे उत्तर दें।"
+        if vision_context:
+            sys_prompt += f" Real-time sensors: {vision_context}"
+
+        try:
+            r = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "BlindSight-Edge/1.7"
+                },
+                json={
+                    "model": "qwen/qwen3.8-27b",
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt},
+                                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
+                            ]
+                        }
+                    ],
+                    "temperature": 0.3,
+                    "max_tokens": 250
+                },
+                timeout=12.0
+            )
+            if r.ok:
+                raw_ans = r.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+                ans = re.sub(r"<think>[\s\S]*?</think>", "", raw_ans, flags=re.IGNORECASE).strip()
+                if ans:
+                    return ans
+        except Exception as e:
+            print(f"[BlindSight] Groq vision notice: {e}")
         return None
 
     def query_gemini(
@@ -548,12 +612,11 @@ class JarvisVoiceAssistant:
                 print(f"[JarvisVoice] Image attach notice: {e}")
 
         candidate_models = [
-            "gemini-3-flash-preview",
             GEMINI_MODEL,
-            "gemini-3.5-flash",
             "gemini-3.5-flash-lite",
-            "gemini-3.1-flash-lite",
-            "gemini-3.8-flash"
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash",
+            "gemini-3.1-flash-lite"
         ]
         # Deduplicate while preserving order
         seen = set()
@@ -563,10 +626,7 @@ class JarvisVoiceAssistant:
             "contents": [{"parts": parts}],
             "generationConfig": {
                 "temperature": 0.7,
-                "maxOutputTokens": 200,
-                "thinkingConfig": {
-                    "thinkingBudget": 0
-                }
+                "maxOutputTokens": 200
             }
         }
 
@@ -577,15 +637,16 @@ class JarvisVoiceAssistant:
                     model_url,
                     json=payload,
                     headers={"Content-Type": "application/json"},
-                    timeout=8.0
+                    timeout=15.0
                 )
                 if resp.ok:
                     data = resp.json()
                     candidates = data.get("candidates", [])
                     if candidates:
-                        reply = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "").strip()
-                        if reply:
-                            return reply
+                        res_parts = candidates[0].get("content", {}).get("parts", [])
+                        non_thought = [p.get("text", "").strip() for p in res_parts if not p.get("thought") and p.get("text", "").strip()]
+                        if non_thought:
+                            return non_thought[-1]
                 elif resp.status_code == 429:
                     print(f"[BlindSight] Model {model_name} rate limit (429), checking next fallback...")
                     continue
@@ -613,14 +674,14 @@ class JarvisVoiceAssistant:
 
         norm = normalize_voice_phrase(cmd_clean)
 
-        # 1. Fast Hardware & System Actions (5ms response)
-        if any(k in norm for k in ["stop", "pause", "be quiet", "silence", "ruk jao", "chup"]):
+        # 1. Fast Hardware & System Actions (5ms response, word-boundary safe)
+        if re.search(r"\b(stop|pause|be quiet|silence|ruk jao|chup)\b", norm):
             return "Stopping." if lang == "en" else "रुक गया।"
-        if any(k in norm for k in ["battery", "battery status"]):
+        if re.search(r"\b(battery|battery status)\b", norm):
             return "Smart glasses battery is at 88 percent. Normal operation."
-        if any(k in norm for k in ["time", "current time", "samay", "kitne baje"]):
+        if re.search(r"\b(current time|what time|tell me the time|samay|kitne baje)\b", norm) or norm == "time":
             return f"The current time is {time.strftime('%I:%M %p')}." if lang == "en" else f"अभी समय {time.strftime('%I:%M %p')} हुआ है।"
-        if any(k in norm for k in ["date", "today date", "day", "tarikh", "aaj konsa din"]):
+        if re.search(r"\b(today s date|today date|what date|what day is it|tarikh|aaj konsa din)\b", norm) or norm in ("date", "day"):
             return f"Today is {time.strftime('%A, %B %d, %Y')}."
 
         # 2. Check for Scene Perception Triggers (Strict regex: never trigger on conversational questions)
@@ -638,7 +699,7 @@ class JarvisVoiceAssistant:
             r"\btasveer dekho\b"
         ]
         is_explicit_scene_query = any(re.search(pat, norm) for pat in scene_patterns)
-        is_scene_query = is_explicit_scene_query or (has_uploaded_image and not cmd_clean)
+        is_scene_query = is_explicit_scene_query or has_uploaded_image
 
         if is_scene_query:
             target_image = image_path if (image_path and image_path.is_file()) else (RUNTIME_DIR / "latest.jpg")
@@ -650,8 +711,18 @@ class JarvisVoiceAssistant:
                     return "कैमरा बंद है या कोई तस्वीर नहीं मिली। कृपया अपने स्मार्ट ग्लास या फोन का कैमरा चालू करें ताकि मैं आगे देख सकूँ।"
                 return "The camera is turned off or not sending frames. Please turn on your camera so I can see what is in front of you."
 
+            vision_prompt = cmd_clean or "describe what is in front of me"
+            groq_vision_reply = self.query_groq_vision(
+                vision_prompt,
+                image_path=target_image,
+                vision_context=vision_context,
+                lang=lang
+            )
+            if groq_vision_reply:
+                return groq_vision_reply
+
             gemini_vision_reply = self.query_gemini(
-                cmd_clean or "describe what is in front of me",
+                vision_prompt,
                 image_path=target_image,
                 is_vision_query=True,
                 vision_context=vision_context,
@@ -659,6 +730,9 @@ class JarvisVoiceAssistant:
             )
             if gemini_vision_reply:
                 return gemini_vision_reply
+
+            if vision_context:
+                return vision_context
 
             return "The camera view is unclear or obstructed. Please proceed with caution." if lang == "en" else "कैमरा दृश्य स्पष्ट नहीं है। कृपया सावधानी से आगे बढ़ें।"
 
@@ -809,32 +883,57 @@ class JarvisVoiceAssistant:
 
         # Edge-TTS
         voice = voice_override or VOICE_MAP.get(lang.lower(), VOICE_MAP["en"])
+
+        def _run_coro(coro):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return asyncio.run(coro)
+            result_box: list[bytes] = []
+            def _worker():
+                result_box.append(asyncio.run(coro))
+            t = threading.Thread(target=_worker)
+            t.start()
+            t.join(timeout=10.0)
+            return result_box[0] if result_box else b""
+
         try:
-            return asyncio.run(self._synthesize_edge_tts(text, voice))
+            return _run_coro(self._synthesize_edge_tts(text, voice))
         except Exception as e:
             print(f"[JarvisVoice] Edge-TTS error: {e}")
             try:
-                return asyncio.run(self._synthesize_edge_tts(text, "en-GB-RyanNeural"))
+                return _run_coro(self._synthesize_edge_tts(text, "en-GB-RyanNeural"))
             except Exception:
                 return b""
 
     def play_audio_locally(self, audio_bytes: bytes):
-        """Play synthesized audio out of the host PC / Pi speakers."""
+        """Play synthesized audio out of the host PC / Raspberry Pi speakers."""
         if not audio_bytes:
             return
         try:
+            import shutil
             import subprocess
             tmp = SERVER_DIR / "runtime" / f"voice_out_{int(time.time()*1000)}.mp3"
             with open(tmp, "wb") as f:
                 f.write(audio_bytes)
 
-            cmd = (
-                f'Add-Type -AssemblyName presentationCore; '
-                f'$p = New-Object System.Windows.Media.MediaPlayer; '
-                f'$p.Open([System.Uri]"{tmp.resolve().as_uri()}"); '
-                f'$p.Play(); Start-Sleep -Milliseconds 1800'
-            )
-            subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd])
+            if sys.platform == "win32":
+                cmd = (
+                    f'Add-Type -AssemblyName presentationCore; '
+                    f'$p = New-Object System.Windows.Media.MediaPlayer; '
+                    f'$p.Open([System.Uri]"{tmp.resolve().as_uri()}"); '
+                    f'$p.Play(); Start-Sleep -Milliseconds 1800'
+                )
+                subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd])
+            else:
+                for player, args in (
+                    ("mpg123", ["-q", str(tmp)]),
+                    ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet", str(tmp)]),
+                    ("cvlc", ["--play-and-exit", "--intf", "dummy", str(tmp)]),
+                ):
+                    if shutil.which(player):
+                        subprocess.Popen([player, *args])
+                        break
         except Exception as e:
             print(f"[JarvisVoice] Local playback notice: {e}")
 
@@ -868,7 +967,7 @@ class JarvisVoiceAssistant:
         if wake_detected:
             self.last_wake_time = time.time()
             self.is_active = True
-            print(f"[JarvisVoice] 🟢 Wake word detected in: '{text}'")
+            print(f"[JarvisVoice] Wake word detected in: '{text}'")
 
         # 3. Route Command via Gemini
         self.set_state(VoiceState.PROCESSING, f"Answering with Gemini: {text}")
@@ -901,7 +1000,7 @@ class JarvisVoiceAssistant:
         self._stop_listener.clear()
 
         def _loop():
-            print(f"[BlindSight] 🎙️ BlindSight Internal Mic Listener active on {self.mic_name}")
+            print(f"[BlindSight] BlindSight Internal Mic Listener active on {self.mic_name}")
             print(f"[BlindSight] Standby: Say 'Hey BlindSight' to activate.")
             
             while not self._stop_listener.is_set():

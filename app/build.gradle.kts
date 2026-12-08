@@ -13,11 +13,19 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+<<<<<<< HEAD
     applicationId = "com.example"
     minSdk = 26
     targetSdk = 36
     versionCode = 18
     versionName = "1.8.1"
+=======
+    applicationId = "com.blindsight.companion"
+    minSdk = 26
+    targetSdk = 36
+    versionCode = 40
+    versionName = "1.0.0"
+>>>>>>> 30540a318c6ec7328fcc7bfe969f764db419f0f7
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
