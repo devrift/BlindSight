@@ -4,6 +4,7 @@
 # real in-place upgrade; false asserts the exact signature-conflict failure so
 # a future CI key change cannot silently ship a broken update path.
 set -eu
+trap 'rc=$?; echo "::error::emulator check failed at line $LINENO: $BASH_COMMAND (exit $rc)"; trap - ERR; exit $rc' ERR
 
 BASELINE="$1"
 CANDIDATE="$2"
