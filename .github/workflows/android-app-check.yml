@@ -100,8 +100,7 @@ jobs:
           NUMBER="${{ github.event.pull_request.number }}"
           if [ -z "$NUMBER" ]; then NUMBER=22; fi
           BODY="$(tail -c 50000 /tmp/app-check.log 2>/dev/null || echo 'no emulator log was written')"
-          gh api "repos/${{ github.repository }}/issues/$NUMBER/comments"             -f body="Android emulator check failed. Log tail:
+          gh api "repos/${{ github.repository }}/issues/$NUMBER/comments" \
+            -f body="Android emulator check failed. Log tail:
 
-\`\`\`
-$BODY
-\`\`\`"
+$BODY"
