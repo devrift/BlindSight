@@ -32,9 +32,8 @@ data class UpdateInfo(
     val apkSha256: String = "",
     // SHA-256 fingerprint of the certificate the published APK is signed with.
     // Empty when CI could not read it, which leaves the post-download check in
-    // charge. CI regenerates its debug keystore on every run, so in practice this
-    // never matches an already-installed build - and knowing that BEFORE a
-    // 23 MB download is the whole point of the field.
+    // charge. A mismatch means Android would reject the update, so knowing that
+    // BEFORE a 23 MB download is the point of the field.
     val apkSigningSha256: String = ""
 )
 

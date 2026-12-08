@@ -22,6 +22,15 @@ android {
     versionCode = (project.findProperty("bsVersionCode") as? String)?.toIntOrNull() ?: 37
     versionName = (project.findProperty("bsVersionName") as? String) ?: "1.0.0"
 
+    // Camera verification in CI must exercise the same server code that is
+    // about to ship. The default is the public deployment; the emulator job
+    // may point the APK at the pull request's Vercel preview instead.
+    val hostedVisionUrl = (project.findProperty("bsHostedVisionUrl") as? String)
+        ?.trim()
+        ?.takeIf { it.startsWith("https://") }
+        ?: "https://blindsightai.vercel.app/api/ai"
+    buildConfigField("String", "HOSTED_VISION_URL", "\"$hostedVisionUrl\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

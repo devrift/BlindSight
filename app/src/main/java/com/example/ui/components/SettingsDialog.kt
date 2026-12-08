@@ -325,7 +325,7 @@ fun SettingsDialog(
             Spacer(modifier = Modifier.height(16.dp))
 
             // =================================================================
-            // VOICE WAKE WORDS CARD
+            // TAP-ONLY VOICE ACTIVATION CARD
             // =================================================================
             Column(
                 modifier = Modifier
@@ -346,7 +346,7 @@ fun SettingsDialog(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Voice Wake Words",
+                        text = "Voice Activation",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = textPrimary
@@ -354,7 +354,7 @@ fun SettingsDialog(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Say either of these anytime hands-free to begin:",
+                    text = "Tap the center button once, then speak. There is no always-on wake phrase.",
                     fontSize = 12.sp,
                     color = textSecondary
                 )
@@ -373,7 +373,7 @@ fun SettingsDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "\"Hey Assistant\"",
+                            text = "No wake word",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = VividCyan
@@ -389,7 +389,7 @@ fun SettingsDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "\"Hey BlindSight\"",
+                            text = "Tap to speak",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = VividCyan

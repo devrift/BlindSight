@@ -85,19 +85,35 @@ CASES = [
      '            beginDirectRecording(generation)',
      'AudioRecord opens before recognizer release'),
     ('app/src/main/java/com/example/service/SpeechRecognizerHelper.kt',
-     '        if (isListening || restartRunnable != null) return',
-     '        if (false) return',
-     'duplicate recognizer restart loops'),
+     '                if (bestText.isNotBlank()) {\n                    onResult(bestText)\n                }',
+     ('                if (bestText.isNotBlank()) {\n                    onResult(bestText)\n                }\n'
+      '                startListening(currentLanguageCode, forceRestart = true)'),
+     'a completed tap restarts the microphone by itself'),
     ('app/src/main/java/com/example/service/SpeechRecognizerHelper.kt',
-     '    private fun scheduleRecoveryRestart() {',
-     ('    private fun scheduleRecoveryRestart() {\n'
-      '        try { audioManager?.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0) } catch (_: Exception) {}'),
-     'recognizer mutes system streams'),
+     '    @Volatile private var isPaused = false',
+     '    @Volatile private var isPaused = false\n    var isContinuousMode = true',
+     'continuous wake-word listening returns'),
     ('app/src/main/java/com/example/service/SpeechRecognizerHelper.kt',
-     '                isListening = true\n                clientErrorCount = 0\n',
-     ('                isListening = true\n                clientErrorCount = 0\n'
-      '                transientErrorCount = 0\n'),
-     'ready-then-failing recognizer never backs off'),
+     ('                if (error == SpeechRecognizer.ERROR_NO_MATCH ||\n'
+      '                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT\n'
+      '                ) {\n'
+      '                    onError("I didn\'t hear anything. Tap to speak again.")\n'
+      '                    return\n'
+      '                }'),
+     ('                if (error == SpeechRecognizer.ERROR_NO_MATCH ||\n'
+      '                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT\n'
+      '                ) {\n'
+      '                    onError("I didn\'t hear anything. Tap to speak again.")\n'
+      '                    startListening(currentLanguageCode, forceRestart = true)\n'
+      '                    return\n'
+      '                }'),
+     'a no-match error restarts the microphone without a tap'),
+    ('edge_server/jarvis_voice.py',
+     ('        print("[BlindSight] Continuous wake-word listening is disabled; "\n'
+      '              "microphone capture is tap/request-triggered only.", flush=True)'),
+     ('        self._listener_thread = threading.Thread(target=lambda: None)\n'
+      '        self._listener_thread.start()'),
+     'continuous gateway microphone listener returns'),
     ('app/src/main/java/com/example/ui/BlindSightViewModel.kt',
      ('        speechRecognizerHelper?.startListening(_uiState.value.language.code, forceRestart = false)\n'
       '        armSystemCommandTimeout()'),

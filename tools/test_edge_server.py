@@ -39,6 +39,7 @@ import inspect
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -900,6 +901,43 @@ def main() -> int:
             str(version_doc.get("apkUrl")),
         )
 
+        # The update feed is only useful if it describes the actual binary.
+        # Parse the APK's own v2/v3 signature block rather than trusting the
+        # workflow's metadata extraction.
+        apk_path = REPO_ROOT / "public" / "BlindSight-testing.apk"
+        checker_path = REPO_ROOT / "tools" / "check_apk_update.py"
+        checker = None
+        if checker_path.is_file():
+            checker_spec = importlib.util.spec_from_file_location(
+                "check_apk_update", checker_path)
+            checker = importlib.util.module_from_spec(checker_spec)
+            checker_spec.loader.exec_module(checker)
+        if apk_path.is_file() and checker is not None:
+            try:
+                fingerprints = checker.certificate_fingerprints(apk_path)
+            except (OSError, ValueError, struct.error) as exc:
+                fingerprints = set()
+                check("the published APK's v2/v3 signature can be read", False,
+                      str(exc))
+            else:
+                check("the published APK's v2/v3 signature can be read", True)
+            if fingerprints:
+                import hashlib as _hashlib
+                actual_hash = _hashlib.sha256(apk_path.read_bytes()).hexdigest()
+                check("version.json's byte count matches the published APK",
+                      apk_path.stat().st_size == int(version_doc.get("apkBytes", 0)),
+                      f"{apk_path.stat().st_size} != {version_doc.get('apkBytes')}")
+                check("version.json's checksum matches the published APK",
+                      actual_hash == str(version_doc.get("apkSha256", "")).lower())
+                expected_signer = checker.normalise_fingerprint(
+                    str(version_doc.get("apkSigningSha256", "")))
+                check("version.json's signer matches the published APK",
+                      bool(expected_signer) and expected_signer in fingerprints,
+                      expected_signer or "missing fingerprint")
+        check("a signing fingerprint is normalised or rejected, never guessed",
+              checker.normalise_fingerprint("aa:bb") == ""
+              if checker is not None else True)
+
         apk_file = REPO_ROOT / "public" / "BlindSight-testing.apk"
         if apk_file.is_file():
             real_bytes = apk_file.stat().st_size
@@ -1179,12 +1217,21 @@ def main() -> int:
     check("a tap reuses an active recognizer instead of restarting it",
           "forceRestart = false" in view_model_text)
     check("a system-recognizer command cannot listen forever",
-          view_model_text.count("armSystemCommandTimeout()") >= 3
-          and "systemCommandGeneration" in view_model_text
+          "private fun startSystemCommandCapture()" in view_model_text
+          and "private fun armSystemCommandTimeout()" in view_model_text
+          and "generation != systemCommandGeneration" in view_model_text
           and "delay(15000L)" in view_model_text)
-    check("a command timeout returns to wake-word listening",
-          "private fun resumeWakeWordAfterCommand()" in view_model_text
-          and "generation == systemCommandGeneration" in view_model_text)
+    start_system = re.search(
+        r"private fun startSystemCommandCapture\(\) \{.*?(?=private fun armSystemCommandTimeout)",
+        view_model_text, re.DOTALL)
+    check("every tap-started system command arms its timeout",
+          start_system is not None
+          and "armSystemCommandTimeout()" in start_system.group(0),
+          "a timeout helper that is never called does not stop the microphone")
+    check("a command timeout stops listening until the next tap",
+          "private fun finishCommandCapture()" in view_model_text
+          and "generation != systemCommandGeneration" in view_model_text
+          and "resumeListening(" not in view_model_text)
     check("AudioRecord starts only after recognizer release",
           "helper.pauseListening { beginDirectRecording(generation) }" in view_model_text
           and "completePendingPauses()" in helper_text)
@@ -1198,22 +1245,37 @@ def main() -> int:
           "awaitingFinalResult = true" in helper_text
           and "val needsReleaseWait = isListening || recognitionSessionActive ||\n"
               "                stopInProgress || awaitingFinalResult" in helper_text)
-    ready = re.search(
-        r"override fun onReadyForSpeech\(.*?(?=override fun onBeginningOfSpeech)",
-        helper_text, re.DOTALL)
-    check("a ready-then-failing recognizer still backs off",
-          ready is not None and "transientErrorCount = 0" not in ready.group(0),
-          "resetting transient errors on every ready makes a server outage loop at 500 ms")
+    check("the recognizer is tap-only, not a continuous listener",
+          "isContinuousMode" not in helper_text
+          and "resumeListening" not in helper_text
+          and "scheduleRestart" not in helper_text
+          and "scheduleRecoveryRestart" not in helper_text,
+          "the app must never re-arm the microphone without an explicit tap")
     check("the recognizer handoff has a timeout, not a permanent wait",
           "armPauseTimeout()" in helper_text and "pauseTimeoutRunnable" in helper_text)
-    check("restart callbacks are coalesced to one pending restart",
-          "if (isListening || restartRunnable != null) return" in helper_text)
+    on_results = re.search(
+        r"override fun onResults\(results: Bundle\?\) \{.*?(?=override fun onPartialResults)",
+        helper_text, re.DOTALL)
+    on_error = re.search(
+        r"override fun onError\(error: Int\) \{.*?(?=override fun onResults)",
+        helper_text, re.DOTALL)
+    check("a recognizer error never restarts the microphone by itself",
+          on_error is not None
+          and "startListening(" not in on_error.group(0)
+          and "resumeListening(" not in on_error.group(0)
+          and "onError(" in on_error.group(0))
+    check("a completed recognition never starts another one by itself",
+          on_results is not None
+          and "onResult(bestText)" in on_results.group(0)
+          and "startListening" not in on_results.group(0)
+          and "resumeListening" not in on_results.group(0))
     check("stale callbacks cannot reset a newer microphone session",
           "sessionGeneration" in helper_text
           and "generation == sessionGeneration" in helper_text)
-    check("repeated recognizer failures back off and stop flapping",
-          "scheduleRecoveryRestart()" in helper_text
-          and "transientErrorCount > 5" in helper_text)
+    check("repeated recognizer failures stop instead of restarting forever",
+          "private fun handleClientError()" in helper_text
+          and "waiting for the next tap" in helper_text
+          and "onError(" in helper_text)
     check("stopping a system-recognizer command still delivers the words",
           "fun finishListening()" in helper_text
           and "beginCommandFinish()" in view_model_text)
@@ -1224,10 +1286,10 @@ def main() -> int:
           and "onSilenceDetected?.invoke()" in recorder_text)
 
     # --------------------------------------------- APK signing-key compatibility
-    # CI regenerates its debug keystore on every run, so each published APK is
-    # signed with a DIFFERENT key and Android will never install one over another.
-    # The app used to discover that only after downloading 23 MB. version.json now
-    # carries the certificate fingerprint so it can refuse first, and say why.
+    # CI used to regenerate its debug keystore on every run, so no published APK
+    # could install over another. The workflow now restores a stable key and
+    # version.json carries the certificate fingerprint so the app can refuse a
+    # mismatched build before downloading 23 MB.
     if version_doc is not None:
         published = str(version_doc.get("apkSigningSha256", "")).strip()
         if published:
@@ -1606,6 +1668,23 @@ def main() -> int:
     # explained in a comment directly above it, so the bare word appears in the
     # file whether or not the trigger does.
     workflow_text = (REPO_ROOT / ".github" / "workflows" / "android.yml").read_text()
+    check("the APK workflow restores a stable signing key",
+          "Restore stable Android signing key" in workflow_text
+          and "blindsight-android-signing-v1" in workflow_text
+          and "actions/cache/restore@v4" in workflow_text)
+    check("a PR build cannot replace the main signing key",
+          "github.ref == 'refs/heads/main'" in workflow_text
+          and "actions/cache/save@v4" in workflow_text)
+    keepalive_path = REPO_ROOT / ".github" / "workflows" / "signing-key-keepalive.yml"
+    keepalive_text = keepalive_path.read_text() if keepalive_path.is_file() else ""
+    check("a scheduled job keeps the signing cache from expiring",
+          "schedule:" in keepalive_text
+          and "blindsight-android-signing-v1" in keepalive_text
+          and "actions/cache/restore@v4" in keepalive_text
+          and "actions/cache/save@v4" in keepalive_text)
+    check("the keepalive cannot race a release into a different signing key",
+          "group: android-signing-refs/heads/main" in keepalive_text
+          and "group: android-signing-${{ github.ref }}" in workflow_text)
     check("a publish can be retriggered by hand",
           re.search(r"^ {2}workflow_dispatch:", workflow_text, re.MULTILINE) is not None)
     # Folded onto one line because the gate is written as a YAML >- block.
@@ -1829,6 +1908,16 @@ def main() -> int:
                             re.MULTILINE) is not None, why)
         check("both entry points share one voice-listener start, so neither can drift",
               "start_voice_listener" in (EDGE_DIR / "server.py").read_text())
+        server_entry = (EDGE_DIR / "server.py").read_text()
+        jarvis_source = (EDGE_DIR / "jarvis_voice.py").read_text()
+        check("the gateway never starts a continuous wake-word microphone loop",
+              "start_background_mic_listener()" not in server_entry
+              and "Continuous wake-word listening is disabled" in server_entry,
+              "a gateway microphone may open only for an explicit request")
+        check("the voice engine has no background wake-word recording loop",
+              "while not self._stop_listener.is_set()" not in jarvis_source
+              and "microphone capture is tap/request-triggered only" in jarvis_source,
+              "the old listener reopened the microphone and listened forever")
         # Whitespace-normalised: the explanation is prose and wraps, so a phrase
         # split across two lines is not a missing phrase.
         wsgi_flat = re.sub(r"\s+", " ", wsgi_text)
@@ -1979,6 +2068,17 @@ def main() -> int:
           'role="status"' in app_text and 'aria-live="polite"' in app_text)
 
     if ai_module is not None:
+        ai_source = (REPO_ROOT / "api" / "ai.py").read_text()
+        check("the server provider client identifies itself to provider edges",
+              '"User-Agent": "BlindSight-AI/1.5' in ai_source
+              and '"Accept": "application/json"' in ai_source,
+              "Groq rejects Python-urllib's default agent with a 403")
+        check("the server Gemini fallback list has current non-preview models",
+              '"gemini-3.5-flash"' in ai_source
+              and '"gemini-2.5-flash"' in ai_source
+              and '"gemini-3.8-flash"' in ai_source)
+        check("one provider cannot consume the whole vision request budget",
+              "gemini_deadline = min(deadline, time.monotonic() + 12.0)" in ai_source)
         saved_env = {
             name: os.environ.get(name)
             for name in ("GEMINI_API_KEY", "GROQ_API_KEY", "GEMINI_MODEL",
@@ -2002,6 +2102,7 @@ def main() -> int:
                   ai_module.configured_providers() == [])
             os.environ["GEMINI_API_KEY"] = "gemini_fake_key_for_test_only"
             os.environ["GROQ_API_KEY"] = "groq_fake_key_for_test_only"
+            os.environ["BLINDSIGHT_AI_PROVIDER"] = "gemini"
             calls = []
 
             def fake_provider(url, payload, headers, timeout):
@@ -2029,6 +2130,11 @@ def main() -> int:
             check("an image is attached only when the provider really received it",
                   body.get("imageAttached") is True
                   and "inline_data" in call["payload"]["contents"][0]["parts"][1])
+            generation = call["payload"]["generationConfig"]
+            check("the camera request leaves room for a complete spoken answer",
+                  generation.get("maxOutputTokens", 0) >= 180
+                  and generation.get("thinkingConfig") == {"thinkingBudget": 0},
+                  str(generation))
             check("the response never echoes the provider key",
                   "gemini_fake_key_for_test_only" not in json.dumps(body))
 
@@ -2088,6 +2194,55 @@ def main() -> int:
             check("a provider failure returns a generic non-secret error",
                   status == 502 and body == {"error": "provider_failed"}, str(body))
 
+            os.environ["BLINDSIGHT_AI_PROVIDER"] = "gemini"
+
+            def gemini_limited_groq_ok(url, payload, headers, timeout):
+                if "generativelanguage.googleapis.com" in url:
+                    raise ai_module.ProviderFailure(429, "provider_rate_limited")
+                return {"choices": [{"message": {
+                    "content": "The path is clear."
+                }}]}
+
+            ai_module._post_json = gemini_limited_groq_ok
+            status, body = ai_module.answer({
+                "prompt": "what is ahead?",
+                "image": "data:image/jpeg;base64," + base64.b64encode(
+                    FAKE_JPEG).decode(),
+            })
+            check("a Gemini quota failure falls through to configured Groq vision",
+                  status == 200 and body.get("provider") == "groq"
+                  and body.get("imageAttached") is True, str(body))
+
+            groq_models = []
+
+            def groq_model_fallback(url, payload, headers, timeout):
+                model = payload.get("model", "")
+                groq_models.append(model)
+                if model == "qwen/qwen3.8-27b":
+                    raise ai_module.ProviderFailure(429, "provider_rate_limited")
+                return {"choices": [{"message": {"content": "A chair is ahead."}}]}
+
+            ai_module._post_json = groq_model_fallback
+            os.environ["BLINDSIGHT_AI_PROVIDER"] = "groq"
+            status, body = ai_module.answer({
+                "prompt": "what is ahead?",
+                "image": "data:image/jpeg;base64," + base64.b64encode(
+                    FAKE_JPEG).decode(),
+            })
+            check("a Groq model quota failure tries another vision model",
+                  status == 200 and body.get("provider") == "groq"
+                  and len(groq_models) >= 2 and groq_models[0] == "qwen/qwen3.8-27b",
+                  str(body))
+
+            def all_limited(url, payload, headers, timeout):
+                raise ai_module.ProviderFailure(429, "provider_rate_limited")
+
+            ai_module._post_json = all_limited
+            status, body = ai_module.answer({"prompt": "hello"})
+            check("provider rate limiting is reported as retryable",
+                  status == 429 and body == {"error": "provider_rate_limited"},
+                  str(body))
+
             probe = ai_module.handler.__new__(ai_module.handler)
             probe.headers = {"Origin": "https://evil.example",
                              "Host": "blindsight.example"}
@@ -2123,6 +2278,14 @@ def main() -> int:
               and re.search(r"\bAQ\.[A-Za-z0-9_-]{40,}\b", bundles) is None)
         check("the built browser bundle calls only the same-origin AI path",
               "/api/ai" in bundles)
+
+    gateway_server_source = (EDGE_DIR / "server.py").read_text()
+    check("gateway Groq transcription uses the provider-compatible user agent",
+          '"User-Agent": "BlindSight-Gateway/1.0"' in gateway_server_source
+          and 'GROQ_TRANSCRIBE_URL' in gateway_server_source)
+    check("gateway Gemini vision has current model fallbacks",
+          '"gemini-3.5-flash"' in gateway_server_source
+          and '"gemini-2.5-flash"' in gateway_server_source)
 
     # ------------------------------------------------- keyless camera vision
     # The Android app no longer ships a provider key. It posts the captured
@@ -2295,15 +2458,52 @@ def main() -> int:
           'put("image", "data:image/jpeg;base64,$imageBase64")' in android_repo
           and '"$base/api/llm"' in android_repo)
     check("Android accepts only a reply that confirms image attachment",
-          "json.optBoolean(\"image_attached\", false)" in android_repo)
+          "json.optBoolean(\"image_attached\", false)" in android_repo
+          and "json.optBoolean(\"imageAttached\", false)" in android_repo)
+    android_gradle = (REPO_ROOT / "app" / "build.gradle.kts").read_text()
+    check("Android camera vision also works without a local Pi gateway",
+          'private val hostedVisionUrl = BuildConfig.HOSTED_VISION_URL' in android_repo
+          and 'url = hostedVisionUrl' in android_repo
+          and '?: "https://blindsightai.vercel.app/api/ai"' in android_gradle)
+    check("the emulator can point the real camera flow at the release preview",
+          'buildConfigField("String", "HOSTED_VISION_URL"' in android_gradle
+          and 'bsHostedVisionUrl' in android_gradle)
+    check("the hosted vision fallback never receives the Pi gateway token",
+          "if (attachGatewayToken) attachGatewayAuthorization(this)" in android_repo
+          and "attachGatewayToken = false" in android_repo)
+    check("the unreachable default glasses hotspot is not a vision dependency",
+          "private fun hasCustomGateway(): Boolean" in android_repo
+          and "if (hasCustomGateway())" in android_repo
+          and 'saved.contains("blindsightai.vercel.app")' in android_repo)
     check("Android keeps its gateway bearer token on the gateway call",
           "attachGatewayAuthorization(this)" in android_repo)
+    check("the app no longer resumes a recognizer on activity resume",
+          "resumeWakeWordListening" not in (
+              REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
+              / "MainActivity.kt"
+          ).read_text())
+    app_tsx = (REPO_ROOT / "src" / "App.tsx").read_text()
+    check("the web microphone is tap-only, not continuous browser recognition",
+          "recog.continuous = false" in app_tsx
+          and "recog.continuous = true" not in app_tsx
+          and app_tsx.count("handleStartListening();") >= 1)
+    settings_text = (
+        REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "example"
+        / "ui" / "components" / "SettingsDialog.kt"
+    ).read_text()
+    check("settings no longer advertise a hands-free wake phrase",
+          "Voice Wake Words" not in settings_text
+          and "Say either of these anytime hands-free" not in settings_text
+          and "No wake word" in settings_text)
     check("the glasses chip never shows the raw idle enum",
-          '"Glasses not connected"' in android_screen
+          '"Glasses not connected."' in android_screen
           and '"BT glasses: $linkState"' not in android_screen)
     check("the glasses chip preserves scanning and connecting states",
           '"Scanning for glasses"' in android_screen
           and '"Connecting to glasses"' in android_screen)
+    check("the header chip uses the same human connection label",
+          '"Glasses Disconnected"' not in android_screen
+          and "text = glassesConnectionLabel(" in android_screen)
     check("the web app recognises the spoken camera-look request",
           "'look into my camera'" in (
               REPO_ROOT / "src" / "services" / "visionAi.ts"

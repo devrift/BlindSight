@@ -3,7 +3,7 @@ BlindSight Voice Assistant - Powered by Open.Jarvis Architecture & Gemini Multim
 https://github.com/dmrr35/Open.Jarvis | https://github.com/FatihMakes/Mark-LVI
 
 Features:
-- Dual Wake Words: "Hey BlindSight" & "Jarvis" (customizable)
+- Tap/request-triggered speech only; no always-on wake-word listener
 - Adaptive Speech Recognition: Google STT (multi-accent) + Local Offline Faster-Whisper Fallback
 - Audio Pre-processing: Peak Normalization, DC Bias Removal & Dynamic Energy Thresholding
 - Multimodal AI Brain: Google Gemini 2.5 Flash Lite (spatially trained for blind navigation)
@@ -75,7 +75,7 @@ VOICE_MAP = {
 SVARA_URL = os.getenv("SVARA_URL", "http://localhost:8000/v1/audio/speech")
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434/api/chat")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
 
 
 import unicodedata
@@ -289,7 +289,11 @@ class JarvisVoiceAssistant:
                 data["language"] = lang.split("-")[0]
             resp = requests.post(
                 "https://api.groq.com/openai/v1/audio/transcriptions",
-                headers={"Authorization": f"Bearer {api_key}"},
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Accept": "application/json",
+                    "User-Agent": "BlindSight-Gateway/1.0",
+                },
                 files=files,
                 data=data,
                 timeout=6.0
@@ -361,9 +365,15 @@ class JarvisVoiceAssistant:
         try:
             candidate_models = [
                 GEMINI_MODEL,
+                "gemini-3.5-flash",
+                "gemini-3.8-flash",
+                "gemini-3.7-flash",
+                "gemini-3.6-flash",
+                "gemini-2.5-flash",
+                "gemini-flash-latest",
+                "gemini-2.5-flash-lite",
                 "gemini-2.0-flash",
-                "gemini-1.5-flash",
-                "gemini-2.0-flash-lite-preview-02-05"
+                "gemini-1.5-flash"
             ]
             seen = set()
             models_to_try = [m for m in candidate_models if m and not (m in seen or seen.add(m))]
@@ -559,24 +569,33 @@ class JarvisVoiceAssistant:
 
         candidate_models = [
             GEMINI_MODEL,
+            "gemini-3.5-flash",
+            "gemini-3.8-flash",
+            "gemini-3.7-flash",
+            "gemini-3.6-flash",
+            "gemini-2.5-flash",
+            "gemini-flash-latest",
+            "gemini-2.5-flash-lite",
             "gemini-2.0-flash",
-            "gemini-1.5-flash",
-            "gemini-2.0-flash-lite-preview-02-05",
-            "gemini-1.5-flash-8b"
+            "gemini-1.5-flash"
         ]
         # Deduplicate while preserving order
         seen = set()
         models_to_try = [m for m in candidate_models if m and not (m in seen or seen.add(m))]
 
-        payload = {
-            "contents": [{"parts": parts}],
-            "generationConfig": {
-                "temperature": 0.7,
-                "maxOutputTokens": 200
-            }
-        }
-
         for model_name in models_to_try:
+            generation_config = {
+                "temperature": 0.7,
+                "maxOutputTokens": 220
+            }
+            if "2.5" in model_name or "3." in model_name:
+                # Without this, Gemini can spend the whole small budget on
+                # hidden reasoning and leave only the start of a sentence.
+                generation_config["thinkingConfig"] = {"thinkingBudget": 0}
+            payload = {
+                "contents": [{"parts": parts}],
+                "generationConfig": generation_config
+            }
             try:
                 model_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
                 resp = requests.post(
@@ -1036,51 +1055,15 @@ class JarvisVoiceAssistant:
         }
 
     def start_background_mic_listener(self, vision_provider: Optional[Callable[[], str]] = None):
-        """Starts a background daemon thread that listens on hardware microphone."""
-        if self._listener_thread and self._listener_thread.is_alive():
-            return
+        """Disabled on purpose: microphone capture requires an explicit request.
 
-        if not self.mic_available:
-            print("[JarvisVoice] Background listener aborted: No hardware microphone.")
-            return
-
-        self._stop_listener.clear()
-
-        def _loop():
-            print(f"[BlindSight] 🎙️ BlindSight Internal Mic Listener active on {self.mic_name}")
-            print(f"[BlindSight] Standby: Say 'Hey BlindSight' to activate.")
-            
-            while not self._stop_listener.is_set():
-                try:
-                    audio_raw = self.record_mic_audio(duration=3.5)
-                    if not audio_raw:
-                        time.sleep(1.0)
-                        continue
-
-                    transcript, _ = self.transcribe_audio_bytes(audio_raw)
-                    if not transcript:
-                        continue
-
-                    now = time.time()
-                    wake = self.check_wake_word(transcript)
-                    
-                    if wake or (self.is_active and (now - self.last_wake_time < ACTIVE_TIMEOUT)):
-                        self.is_active = True
-                        self.last_wake_time = now
-                        print(f"\n[BlindSight] Heard: {transcript}")
-                        
-                        vis_ctx = vision_provider() if vision_provider else ""
-                        reply = self.route_command(transcript, vision_context=vis_ctx)
-                        print(f"[BlindSight] Assistant: {reply}")
-                        
-                        audio_resp = self.text_to_speech(reply)
-                        self.play_audio_locally(audio_resp)
-
-                except Exception as exc:
-                    time.sleep(1.0)
-
-        self._listener_thread = threading.Thread(target=_loop, daemon=True, name="JarvisVoiceListener")
-        self._listener_thread.start()
+        The old body of this method opened the hardware microphone forever and
+        listened for a wake phrase. That is exactly the oscillation and
+        unrequested recording the app no longer permits. Keep the method as a
+        harmless entry point for older integrations, but never start a thread.
+        """
+        print("[BlindSight] Continuous wake-word listening is disabled; "
+              "microphone capture is tap/request-triggered only.", flush=True)
 
     def stop_background_listener(self):
         self._stop_listener.set()

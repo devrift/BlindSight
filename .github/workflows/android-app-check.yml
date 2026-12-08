@@ -1,0 +1,131 @@
+name: Android app install check
+
+# Manual end-to-end check of the thing CI unit tests cannot prove: the APK
+# installs, upgrades (or reports the known one-time key transition), opens, and
+# returns the microphone to idle without a wake-word loop.
+on:
+  workflow_dispatch:
+    inputs:
+      expect_compatible:
+        description: "The candidate must install over the published APK"
+        type: boolean
+        default: false
+      baseline_url:
+        description: "Published APK to install first"
+        type: string
+        default: "https://blindsightai.vercel.app/BlindSight.apk"
+  pull_request:
+    paths:
+      - "app/**"
+      - "api/**"
+      - ".github/workflows/android-app-check.yml"
+      - "tools/ci_emulator_app_check.sh"
+      - "tools/ci_ui_find.py"
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  emulator-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Ensure SDK packages
+        run: |
+          yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" > /dev/null 2>&1 || true
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Restore the release signing key
+        uses: actions/cache/restore@v4
+        with:
+          path: debug.keystore
+          key: blindsight-android-signing-v1
+
+      - name: Provide debug keystore when no release key exists
+        run:
+          |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Resolve the deployed preview to test
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          URL=""
+          if [ -n "$PR_NUMBER" ]; then
+            for _ in $(seq 1 18); do
+              URL="$(gh api "repos/${{ github.repository }}/issues/$PR_NUMBER/comments" \
+                --jq '.[].body' 2>/dev/null \
+                | grep -oE 'https://blindsight-git-[a-zA-Z0-9.-]+\.vercel\.app' \
+                | tail -1 || true)"
+              if [ -n "$URL" ]; then break; fi
+              sleep 10
+            done
+          fi
+          if [ -z "$URL" ]; then URL="https://blindsightai.vercel.app"; fi
+          echo "Testing camera vision against $URL"
+          echo "base=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Build candidate APK
+        run: |
+          gradle --console=plain assembleDebug \
+            -PbsVersionCode=999999 \
+            -PbsVersionName="9.9.test" \
+            -PbsHostedVisionUrl="${{ steps.preview.outputs.base }}/api/ai" \
+            >/tmp/gradle-app-check.log 2>&1 || {
+              tail -80 /tmp/gradle-app-check.log
+              exit 1
+            }
+
+      - name: Download the published baseline APK
+        run: curl -fL --retry 3 --max-time 120 -o /tmp/BlindSight-baseline.apk "${{ inputs.baseline_url || 'https://blindsightai.vercel.app/BlindSight.apk' }}"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install, upgrade, launch and exercise the app
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          EXPECT_COMPATIBLE: ${{ inputs.expect_compatible }}
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back virtualscene
+          script: bash tools/ci_emulator_app_check.sh /tmp/BlindSight-baseline.apk app/build/outputs/apk/debug/app-debug.apk > /tmp/app-check.log 2>&1
+
+      - name: Post emulator log when the check fails
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NUMBER="${{ github.event.pull_request.number }}"
+          if [ -z "$NUMBER" ]; then NUMBER=22; fi
+          BODY="$(tail -c 50000 /tmp/app-check.log 2>/dev/null || echo 'no emulator log was written')"
+          gh api "repos/${{ github.repository }}/issues/$NUMBER/comments" \
+            -f body="Android emulator check failed. Log tail:
+
+          $BODY"

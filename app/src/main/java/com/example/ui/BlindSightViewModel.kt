@@ -188,7 +188,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         ttsHelper = TtsHelper(application) { ready ->
             if (ready) {
                 ttsHelper?.setGatewayUrl(repository.getGatewayUrl())
-                speak("BlindSight assistant active. Say \"Hey BlindSight\" or tap the center button.")
+                speak("BlindSight assistant active. Tap the center button to speak.")
             }
         }
 
@@ -202,25 +202,40 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                 val systemCommandFailed = _uiState.value.appState == AppState.COMMAND_LISTENING &&
                     !isDirectCommandCapture && !directIsActive
                 val permissionFailed = err.contains("permission", ignoreCase = true)
+                val noSpeech = err.contains("didn't hear anything", ignoreCase = true)
                 if (isCommandFinishPending) {
                     isCommandFinishPending = false
                     isUserCommandActive = false
+                    cancelSystemCommandTimeout()
                     _uiState.value = _uiState.value.copy(
                         appState = AppState.IDLE,
                         statusText = err
                     )
-                    resumeWakeWordAfterCommand()
+                    speechRecognizerHelper?.pauseListening()
+                } else if (systemCommandFailed && noSpeech) {
+                    // Android heard the tap session but no words. Do not open a
+                    // second recorder or re-arm a recognizer: wait for the next
+                    // explicit tap.
+                    isUserCommandActive = false
+                    cancelSystemCommandTimeout()
+                    _uiState.value = _uiState.value.copy(
+                        appState = AppState.IDLE,
+                        statusText = err
+                    )
+                    speechRecognizerHelper?.pauseListening()
                 } else if (systemCommandFailed && !permissionFailed) {
                     // The platform recognizer can be present yet unusable
-                    // (missing service, network-only recognizer offline, audio
-                    // client error). Retry through the recorder/gateway path
-                    // instead of leaving the user speaking into a dead mic.
+                    // (missing service, offline, audio client error). Retry
+                    // through the recorder/gateway path for this same tap.
                     startDirectCommandCapture()
                 } else if (systemCommandFailed) {
+                    isUserCommandActive = false
+                    cancelSystemCommandTimeout()
                     _uiState.value = _uiState.value.copy(
                         appState = AppState.IDLE,
                         statusText = err
                     )
+                    speechRecognizerHelper?.pauseListening()
                 }
                 if (permissionFailed || err.contains("audio", ignoreCase = true) ||
                     err.contains("microphone", ignoreCase = true)
@@ -229,16 +244,12 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                 }
             },
             onListeningStateChanged = { listening ->
-                // Do not kill COMMAND_LISTENING here; DirectAudioRecorder and VAD manage recording duration
+                // The UI state is driven by the tap and the recognition result.
             }
-        ).apply {
-            isContinuousMode = true
-        }
+        )
 
-        // Automatically start listening for "Hey BlindSight" wake word on app launch!
-        if (hasMicrophonePermission()) {
-            speechRecognizerHelper?.startListening(_uiState.value.language.code)
-        }
+        // Microphone policy: tap-only. The app never opens a recognition session
+        // on launch, on resume, after TTS, or from a recognizer callback.
     }
 
     fun hasMicrophonePermission(): Boolean {
@@ -498,14 +509,6 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.value = _uiState.value.copy(canInstallPackages = updateHelper.canInstallPackages())
     }
 
-    fun resumeWakeWordListening() {
-        if (hasMicrophonePermission()) {
-            if (_uiState.value.appState == AppState.IDLE || _uiState.value.appState == AppState.STANDBY_PAUSED) {
-                speechRecognizerHelper?.resumeListening(_uiState.value.language.code)
-            }
-        }
-    }
-
     fun onTactileDoubleTap() {
         executeTactileAction(_uiState.value.doubleTapAction)
     }
@@ -584,9 +587,8 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /**
-     * Preferred command path: Android's speech recognizer needs no provider key
-     * and can answer even when the gateway is offline. The wake-word listener
-     * already owns this recognizer, so this avoids a microphone handoff.
+     * Preferred command path after a tap: Android's speech recognizer needs no
+     * provider key and can answer even when the gateway is offline.
      */
     private fun startSystemCommandCapture() {
         isDirectCommandCapture = false
@@ -595,17 +597,13 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             appState = AppState.COMMAND_LISTENING,
             statusText = "Listening… Speak your question to BlindSight."
         )
-        // The always-on wake-word recognizer is usually already listening.
-        // Reuse that active session instead of cancelling/restarting it.
         speechRecognizerHelper?.startListening(_uiState.value.language.code, forceRestart = false)
         armSystemCommandTimeout()
     }
 
     /**
-     * The platform recognizer can time out without ever producing an error the
-     * UI sees (it simply reports no-match and continuous mode re-arms). Without
-     * this deadline, a tap that captured no speech leaves COMMAND_LISTENING on
-     * screen forever while the recognizer keeps cycling the microphone.
+     * The platform recognizer should report no-match, but this deadline keeps a
+     * failed recognition session from leaving the UI in COMMAND_LISTENING.
      */
     private fun armSystemCommandTimeout() {
         val generation = ++systemCommandGeneration
@@ -619,9 +617,9 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             isCommandFinishPending = false
             _uiState.value = _uiState.value.copy(
                 appState = AppState.IDLE,
-                statusText = "I didn't hear anything. Tap to speak or say 'Hey BlindSight'."
+                statusText = "I didn't hear anything. Tap to speak again."
             )
-            resumeWakeWordAfterCommand()
+            finishCommandCapture()
         }
     }
 
@@ -629,19 +627,9 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         systemCommandGeneration++
     }
 
-    /** Return to always-on wake-word listening after a command attempt. */
-    private fun resumeWakeWordAfterCommand() {
-        val language = _uiState.value.language.code
-        val generation = systemCommandGeneration
-        speechRecognizerHelper?.pauseListening {
-            // A new tap may have started another command while the recognizer
-            // was releasing. Only resume wake-word mode if nothing superseded us.
-            if (generation == systemCommandGeneration &&
-                _uiState.value.appState == AppState.IDLE
-            ) {
-                speechRecognizerHelper?.resumeListening(language)
-            }
-        }
+    /** End the tap-started command session. Nothing starts automatically. */
+    private fun finishCommandCapture() {
+        speechRecognizerHelper?.pauseListening()
     }
 
     /**
@@ -683,7 +671,6 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                 appState = AppState.IDLE,
                 statusText = "The microphone could not start. Tap to try again."
             )
-            speechRecognizerHelper?.resumeListening(_uiState.value.language.code)
         }
     }
 
@@ -701,9 +688,9 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                 isUserCommandActive = false
                 _uiState.value = _uiState.value.copy(
                     appState = AppState.IDLE,
-                    statusText = "I didn't hear anything. Tap to speak or say 'Hey BlindSight'."
+                    statusText = "I didn't hear anything. Tap to speak again."
                 )
-                resumeWakeWordAfterCommand()
+                finishCommandCapture()
             }
         }
     }
@@ -766,7 +753,6 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                 appState = AppState.IDLE,
                 statusText = "Listening stopped. Tap to speak again."
             )
-            speechRecognizerHelper?.resumeListening(_uiState.value.language.code)
             return
         }
 
@@ -804,7 +790,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                     if (_uiState.value.language == SupportedLanguage.HINDI) {
                         "मुझे कोई आवाज़ सुनाई नहीं दी। कृपया फिर से बोलें।"
                     } else {
-                        "I didn't hear anything. Tap to speak or say 'Hey BlindSight'."
+                        "I didn't hear anything. Tap to speak again."
                     }
                 } else {
                     if (_uiState.value.language == SupportedLanguage.HINDI) {
@@ -819,7 +805,6 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
                     appState = AppState.IDLE,
                     statusText = message
                 )
-                speechRecognizerHelper?.resumeListening(_uiState.value.language.code)
                 return@launch
             }
 
@@ -835,65 +820,17 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun onSpeechResult(spokenText: String) {
-        val trimmed = spokenText.trim()
-        if (trimmed.isEmpty()) return
+        val promptToProcess = spokenText.trim()
+        if (promptToProcess.isEmpty()) return
         cancelSystemCommandTimeout()
         isCommandFinishPending = false
 
-        // 1. STANDBY_PAUSED State Gate: Strictly listen for resume wake intents while paused
-        if (_uiState.value.isStandbyPaused || _uiState.value.appState == AppState.STANDBY_PAUSED) {
-            val resumeRegex = Regex(
-                "\\b(?:resume|continue|start|chalo|shuru\\s*karo|wake\\s*up|unpause|shuru|chal|आगे\\s*बढ़ो|शुरू\\s*करो|चालू\\s*करो)\\b",
-                RegexOption.IGNORE_CASE
-            )
-            if (resumeRegex.containsMatchIn(trimmed)) {
-                resumeFromStandby()
-            }
-            // Ignore any general chatter while paused without freezing speech recognition!
-            return
-        }
-
-        // Comprehensive phonetic regex for wake word: "hey assistant", "assistant", "hey blindsight", "blindsight", "havelinesight", etc.
-        val wakeRegex = Regex(
-            "^(?:hey|a|ay|ey|hi|hello|ok|okay|the|i|हे|नमस्ते)?\\s*(?:blind\\s*sight|blind\\s*side|blind\\s*site|blindsight|blind\\s*light|line\\s*sight|have\\s*line\\s*sight|havelinesight|heavy\\s*line\\s*sight|assistant|ally|buddy|ब्लाइंड\\s*साइट|ब्लाइंडसाइट|असिस्टेंट)\\b",
-            RegexOption.IGNORE_CASE
-        )
-
-        val match = wakeRegex.find(trimmed)
-        val isWakeTriggered = match != null && match.range.first == 0
-        var cleanPrompt = if (isWakeTriggered) {
-            trimmed.substring(match!!.range.last + 1).trim().removePrefix(",").trim()
-        } else {
-            trimmed
-        }
-
-        // 1. Wake word alone: "Hey BlindSight" / "a blindsight" / "blindsight"
-        if (isWakeTriggered && cleanPrompt.isEmpty()) {
-            isUserCommandActive = true
-            hapticHelper.vibrateConfirm()
-            if (speechRecognizerHelper?.isAvailable() == true) {
-                // The current onResults callback will re-arm the recognizer.
-                // Keep the same mic client instead of stopping it and opening
-                // AudioRecord for the follow-up question.
-                isDirectCommandCapture = false
-                _uiState.value = _uiState.value.copy(
-                    appState = AppState.COMMAND_LISTENING,
-                    statusText = "I'm listening… Go ahead, say your question."
-                )
-                armSystemCommandTimeout()
-            } else {
-                ttsHelper?.playEarcon(TtsHelper.EarconType.WAKE)
-                startDirectCommandCapture()
-            }
-            return
-        }
-
-        val promptToProcess = cleanPrompt
-
-        // In continuous all-in-one mode, only drop if this is unprompted room noise in standby
-        val shouldProcess = isWakeTriggered || isUserCommandActive || _uiState.value.appState == AppState.COMMAND_LISTENING
+        // Recognition is started only by a tap. A late result from an old
+        // session must not turn into a command while the app is idle/paused.
+        val shouldProcess = isUserCommandActive ||
+            _uiState.value.appState == AppState.COMMAND_LISTENING
         if (!shouldProcess) {
-            // Room noise/ambient speech - ignore quietly and continue standby listening
+            Log.d("BlindSightViewModel", "Ignoring a result without an active tap.")
             return
         }
         isUserCommandActive = false
@@ -1015,11 +952,13 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.value = _uiState.value.copy(
             appState = AppState.STANDBY_PAUSED,
             isStandbyPaused = true,
-            statusText = "Paused. Say 'Resume' to continue."
+            statusText = "Paused. Tap the center button to resume."
         )
-        // Keep the speech recognizer active in continuous mode so "resume" works!
-        speechRecognizerHelper?.isContinuousMode = true
-        speechRecognizerHelper?.resumeListening(_uiState.value.language.code)
+        isUserCommandActive = false
+        directCaptureGeneration++
+        isDirectCommandCapture = false
+        speechRecognizerHelper?.pauseListening()
+        directAudioRecorder?.stopRecording()
     }
 
     fun resumeFromStandby() {
@@ -1062,25 +1001,12 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun readVisibleText() {
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(
-                appState = AppState.THINKING,
-                statusText = "Reading text in view…"
-            )
-            hapticHelper.vibrateConfirm()
-            ttsHelper?.playEarcon(TtsHelper.EarconType.WAKE)
-
-            val frameData = repository.captureFreshFrameWithSource()
-            val imageBase64 = frameData.bytes?.let { bytes ->
-                android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-            }
-            val prompt = "Read all text, signs, labels, or numbers visible in this view clearly. If no text is visible, say 'No text visible'."
-            val reply = repository.queryGemini(prompt, imageBase64, _uiState.value.language)
-                ?: repository.queryGroq(prompt, _uiState.value.language)
-                ?: "No text detected."
-
-            handleAiResponseWithActions(reply)
-        }
+        // Reading text is still camera vision, so it must use the same keyless
+        // gateway/hosted-vision path as a scene description. The old direct-only
+        // call could fall through to a text answer that had never seen a frame.
+        describeScene(
+            customPrompt = "Read all text, signs, labels, or numbers visible in this view clearly. If no text is visible, say 'No text visible'."
+        )
     }
 
     fun setShowSettingsDialog(show: Boolean) {
@@ -1462,14 +1388,14 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
             val status = if (lang == SupportedLanguage.HINDI) {
                 val glasses = if (isGlasses) "स्मार्ट चश्मा कनेक्टेड है।" else "स्मार्ट चश्मा कनेक्ट नहीं है।"
                 val camera = if (isGlasses) "स्मार्ट चश्मे का कैमरा सक्रिय है।" else if (isFallback) "विज़न के लिए मोबाइल का बैक कैमरा उपयोग में है।" else "मोबाइल कैमरा फॉलबैक बंद है।"
-                "हार्डवेयर स्थिति: $glasses $camera दूरी सेंसर ${if (isGlasses) "सक्रिय हैं।" else "कनेक्ट नहीं हैं, कुछ भी नहीं मापा गया।"} माइक्रोफोन ऐप खुला रहने पर वेक वर्ड सुनने के लिए चालू रहता है, और वह ऑडियो पहचान के लिए एंड्रॉइड की स्पीच सेवा को जाता है, डिवाइस पर नहीं रहता। BlindSight के बोलते समय या आपका अनुरोध रिकॉर्ड करते समय सुनना रुक जाता है, और ऐप स्क्रीन से हटने पर एंड्रॉइड माइक्रोफोन बंद कर देता है।"
+                "हार्डवेयर स्थिति: $glasses $camera दूरी सेंसर ${if (isGlasses) "सक्रिय हैं।" else "कनेक्ट नहीं हैं, कुछ भी नहीं मापा गया।"} माइक्रोफोन केवल तब खुलता है जब आप केंद्र के बटन को टैप करते हैं। वह ऑडियो पहचान के लिए एंड्रॉइड की स्पीच सेवा को जाता है। BlindSight के बोलते या सोचते समय माइक्रोफोन रुकता है, और कोई लगातार वेक-वर्ड सुनने वाला मोड नहीं है।"
             } else {
                 val glasses = if (isGlasses) "Smart glasses are connected." else "Smart glasses are disconnected."
                 val camera = if (isGlasses) "Using smart glasses camera." else if (isFallback) "Mobile back camera is in use with spoken privacy notice." else "Mobile camera fallback is disabled."
                 // The glasses use laser time-of-flight sensors, not ultrasonic
                 // radar, and the microphone state is not something this line can
                 // verify - so neither is claimed any more.
-                "Hardware status: $glasses $camera Distance sensors are ${if (isGlasses) "active." else "disconnected, so nothing has been measured."} The microphone stays on while the app is open to hear the wake word, and that audio goes to Android's speech service instead of staying on the device. It pauses while BlindSight speaks or records your request, and Android closes the microphone once the app leaves the screen."
+                "Hardware status: $glasses $camera Distance sensors are ${if (isGlasses) "active." else "disconnected, so nothing has been measured."} The microphone opens only after you tap the center button. Audio for that tap goes to Android's speech service, and BlindSight pauses the microphone while it speaks or thinks. There is no continuous wake-word listener and no background recording service."
             }
             _uiState.value = _uiState.value.copy(statusText = status)
             speak(status)
@@ -1636,16 +1562,9 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         ttsHelper?.speak(text) {
             _uiState.value = _uiState.value.copy(
                 appState = AppState.IDLE,
-                statusText = "Listening for \"Hey BlindSight\" or tap the center button."
+                statusText = "Tap the center button to speak."
             )
             onDone?.invoke()
-            // 450ms post-speech guard buffer prevents capturing assistant's room echo
-            viewModelScope.launch {
-                delay(450L)
-                if (_uiState.value.appState == AppState.IDLE) {
-                    speechRecognizerHelper?.resumeListening(_uiState.value.language.code)
-                }
-            }
         }
     }
 
@@ -1654,14 +1573,8 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         hapticHelper.vibrateTap()
         _uiState.value = _uiState.value.copy(
             appState = AppState.IDLE,
-            statusText = "Stopped. Listening for \"Hey BlindSight\"."
+            statusText = "Stopped. Tap the center button to speak."
         )
-        viewModelScope.launch {
-            delay(450L)
-            if (_uiState.value.appState == AppState.IDLE) {
-                speechRecognizerHelper?.resumeListening(_uiState.value.language.code)
-            }
-        }
     }
 
     override fun onCleared() {

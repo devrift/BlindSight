@@ -6,8 +6,8 @@ ONE WORKER, AND THAT IS NOT A DEFAULT TO RAISE. The gateway keeps state in proce
 memory: the last vision description, the frame timestamp, MIC_LOCK serialising
 overlapping microphone requests, ASSISTANT_LOCK keeping one conversation at a time,
 and the hourly TTL sweeper thread. With several workers each gets its own copy, so
-the locks stop locking, a frame stored by one worker is invisible to the next, and
-every worker starts its own microphone listener fighting over the same device.
+the locks stop locking and a frame stored by one worker is invisible to the next.
+Microphone capture is request-triggered, never a continuous wake-word loop.
 Threads share that memory, which is what the --threads flag is for.
 
 Running `python server.py` instead uses Flask's own development server. It works
@@ -30,9 +30,9 @@ if str(SERVER_DIR) not in sys.path:
 
 import server  # the sys.path insertion above has to run first
 
-# Both of these used to happen only inside server.py's `__main__` block, which
-# gunicorn never executes. Without them a gunicorn deployment starts silently
-# open and silently deaf.
+# State the access policy and tap-only microphone policy for both entry points.
+# The latter used to start a continuous wake-word listener; it deliberately does
+# not do that any more.
 server.announce_access_policy()
 server.start_voice_listener()
 

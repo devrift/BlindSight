@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler
 MAX_BODY_BYTES = 4_500_000
 MAX_IMAGE_BYTES = 3_000_000
 MAX_PROMPT_CHARS = 4_000
-REQUEST_DEADLINE_SECONDS = 8.0
+REQUEST_DEADLINE_SECONDS = 20.0
 LANGUAGES = {
     "en": "English",
     "hi": "Hindi",
@@ -72,9 +72,12 @@ def _env_key(*names: str) -> str:
 
 
 def provider_keys() -> dict[str, str]:
+    # Groq is first by default because its vision endpoint is the reliable
+    # path for this deployment. The order is deliberate (a dict preserves it)
+    # and BLINDSIGHT_AI_PROVIDER can still put Gemini first.
     return {
-        "gemini": _env_key("GEMINI_API_KEY"),
         "groq": _env_key("GROQ_API_KEY"),
+        "gemini": _env_key("GEMINI_API_KEY"),
     }
 
 
@@ -155,10 +158,19 @@ def _decode_image(image: object) -> tuple[str, bytes] | None:
 
 
 def _post_json(url: str, payload: dict, headers: dict[str, str], timeout: float) -> dict:
+    # A descriptive User-Agent is not optional for every provider. Groq's
+    # edge rejects Python-urllib's default user agent with HTTP 403 before the
+    # request reaches the model, which looks exactly like a bad API key.
+    request_headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "BlindSight-AI/1.5 (+https://blindsightai.vercel.app)",
+        **headers,
+    }
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", **headers},
+        headers=request_headers,
         method="POST",
     )
     try:
@@ -183,9 +195,18 @@ def _gemini_reply(
 ) -> tuple[str, str]:
     models = [
         os.environ.get("GEMINI_MODEL", "").strip(),
+        # Keep fallbacks current. The old 2.0/1.5 defaults were retired and
+        # returned 404, so one model's temporary quota or outage became a total
+        # vision outage even though the configured key was valid.
+        "gemini-3.5-flash",
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+        "gemini-3.6-flash",
+        "gemini-2.5-flash",
+        "gemini-flash-latest",
+        "gemini-2.5-flash-lite",
         "gemini-2.0-flash",
         "gemini-1.5-flash",
-        "gemini-flash-latest",
     ]
     seen: set[str] = set()
     parts: list[dict] = [{
@@ -199,10 +220,6 @@ def _gemini_reply(
                 "data": base64.b64encode(raw).decode("ascii"),
             }
         })
-    payload = {
-        "contents": [{"parts": parts}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 120},
-    }
     last_failure = ProviderFailure(502, "provider_failed")
     for model in models:
         if not model or model in seen:
@@ -211,6 +228,19 @@ def _gemini_reply(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ProviderFailure(504, "provider_timeout")
+        generation_config: dict[str, object] = {
+            "temperature": 0.2,
+            "maxOutputTokens": 220,
+        }
+        # Gemini 2.5+ can spend the entire small output budget on hidden
+        # reasoning and leave a four-word answer. This app needs the spoken
+        # sentence, not a long chain of thought.
+        if "2.5" in model or "3." in model:
+            generation_config["thinkingConfig"] = {"thinkingBudget": 0}
+        payload = {
+            "contents": [{"parts": parts}],
+            "generationConfig": generation_config,
+        }
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
             + urllib.parse.quote(model, safe="")
@@ -238,8 +268,9 @@ def _gemini_reply(
             last_failure = ProviderFailure(502, "provider_empty")
         except ProviderFailure as exc:
             last_failure = exc
-            if exc.status == 429:
-                break
+            # A rate-limited or unavailable model is not the end of the
+            # provider: another model may still have quota.
+            continue
     raise last_failure
 
 
@@ -250,12 +281,25 @@ def _groq_reply(
     image: tuple[str, bytes] | None,
     deadline: float,
 ) -> tuple[str, str]:
-    model = (
+    configured_model = (
         os.environ.get("GROQ_VISION_MODEL", "").strip()
         if image is not None
         else os.environ.get("GROQ_MODEL", "").strip()
     )
-    model = model or ("qwen/qwen3.8-27b" if image is not None else "openai/gpt-oss-120b")
+    if image is not None:
+        model_candidates = [
+            configured_model,
+            "qwen/qwen3.8-27b",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "meta-llama/llama-4-maverick-17b-128e-instruct",
+        ]
+    else:
+        model_candidates = [
+            configured_model,
+            "openai/gpt-oss-120b",
+            "qwen/qwen3.8-27b",
+            "openai/gpt-oss-20b",
+        ]
 
     if image is None:
         user_content: object = prompt
@@ -267,31 +311,44 @@ def _groq_reply(
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}},
         ]
 
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": _system_instruction(lang)},
-            {"role": "user", "content": user_content},
-        ],
-        "temperature": 0.2,
-        "max_tokens": 120,
-    }
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise ProviderFailure(504, "provider_timeout")
-    data = _post_json(
-        "https://api.groq.com/openai/v1/chat/completions",
-        payload,
-        {"Authorization": f"Bearer {key}"},
-        min(7.0, remaining),
-    )
-    try:
-        content = data["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError):
-        raise ProviderFailure(502, "provider_empty") from None
-    if not isinstance(content, str) or not content.strip():
-        raise ProviderFailure(502, "provider_empty")
-    return content.strip(), model
+    seen: set[str] = set()
+    last_failure = ProviderFailure(502, "provider_failed")
+    for model in model_candidates:
+        if not model or model in seen:
+            continue
+        seen.add(model)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ProviderFailure(504, "provider_timeout")
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": _system_instruction(lang)},
+                {"role": "user", "content": user_content},
+            ],
+            "temperature": 0.2,
+            "max_tokens": 180,
+        }
+        try:
+            data = _post_json(
+                "https://api.groq.com/openai/v1/chat/completions",
+                payload,
+                {"Authorization": f"Bearer {key}"},
+                min(7.0, remaining),
+            )
+            try:
+                content = data["choices"][0]["message"]["content"]
+            except (KeyError, IndexError, TypeError):
+                raise ProviderFailure(502, "provider_empty") from None
+            if not isinstance(content, str) or not content.strip():
+                raise ProviderFailure(502, "provider_empty")
+            return content.strip(), model
+        except ProviderFailure as exc:
+            last_failure = exc
+            # Try the next configured model. In particular, a per-minute token
+            # limit on one model must not hide an available vision fallback.
+            continue
+    raise last_failure
 
 
 def answer(payload: dict) -> tuple[int, dict]:
@@ -319,13 +376,17 @@ def answer(payload: dict) -> tuple[int, dict]:
 
     deadline = time.monotonic() + REQUEST_DEADLINE_SECONDS
     last_failure = ProviderFailure(503, "no_server_key")
+    saw_rate_limit = False
     for provider in order:
         key = provider_keys().get(provider, "")
         if not key:
             continue
         try:
             if provider == "gemini":
-                reply, model = _gemini_reply(key, prompt, lang, image, deadline)
+                # Do not let one provider consume the whole request budget:
+                # a configured Groq fallback still needs time to answer.
+                gemini_deadline = min(deadline, time.monotonic() + 12.0)
+                reply, model = _gemini_reply(key, prompt, lang, image, gemini_deadline)
             else:
                 reply, model = _groq_reply(key, prompt, lang, image, deadline)
             return 200, {
@@ -337,7 +398,12 @@ def answer(payload: dict) -> tuple[int, dict]:
         except ProviderFailure as exc:
             last_failure = exc
             if exc.status == 429:
-                break
+                saw_rate_limit = True
+            # Never stop after one provider's quota or outage. The whole point
+            # of configuring both keys is that one can rescue the other.
+            continue
+    if saw_rate_limit:
+        return 429, {"error": "provider_rate_limited"}
     return last_failure.status, {"error": last_failure.code}
 
 
