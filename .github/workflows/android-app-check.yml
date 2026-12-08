@@ -97,7 +97,7 @@ jobs:
           echo "Testing camera vision against $URL"
           echo "base=$URL" >> "$GITHUB_OUTPUT"
           for _ in $(seq 1 18); do
-            if curl -fsS --max-time 10 "$URL/api/ai" 2>/dev/null | grep -q '"vision":true'; then
+            if curl -fsS --max-time 10 "$URL/api/ai" 2>/dev/null | grep -Eq '"vision"[[:space:]]*:[[:space:]]*true'; then
               echo "Vision endpoint is healthy"
               break
             fi
