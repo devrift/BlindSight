@@ -14,6 +14,12 @@ on:
         description: "Published APK to install first"
         type: string
         default: "https://blindsightai.vercel.app/BlindSight.apk"
+  pull_request:
+    paths:
+      - "app/**"
+      - ".github/workflows/android-app-check.yml"
+      - "tools/ci_emulator_app_check.sh"
+      - "tools/ci_ui_find.py"
 
 permissions:
   contents: read
@@ -63,7 +69,7 @@ jobs:
             }
 
       - name: Download the published baseline APK
-        run: curl -fL --retry 3 --max-time 120 -o /tmp/BlindSight-baseline.apk "${{ inputs.baseline_url }}"
+        run: curl -fL --retry 3 --max-time 120 -o /tmp/BlindSight-baseline.apk "${{ inputs.baseline_url || 'https://blindsightai.vercel.app/BlindSight.apk' }}"
 
       - name: Enable KVM
         run: |
