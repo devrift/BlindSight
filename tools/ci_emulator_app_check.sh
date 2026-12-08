@@ -64,11 +64,14 @@ else
     adb install "$CANDIDATE"
 fi
 
-for permission in CAMERA RECORD_AUDIO ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION; do
+for permission in CAMERA RECORD_AUDIO ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION BLUETOOTH_SCAN BLUETOOTH_CONNECT; do
     adb shell pm grant "$PACKAGE" "android.permission.$permission" 2>/dev/null || true
 done
 
-adb shell am start -n "$PACKAGE/.MainActivity" >/dev/null
+# The Kotlin package (com.example) differs from the application id
+# (com.blindsight.companion), so resolving "$PACKAGE/.MainActivity" would target
+# a class that does not exist. Ask Android for the launcher activity instead.
+adb shell monkey -p "$PACKAGE" -c android.intent.category.LAUNCHER 1 >/dev/null
 
 FOUND_READY=false
 for _ in $(seq 1 30); do
