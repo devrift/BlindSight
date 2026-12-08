@@ -666,7 +666,10 @@ export const App: React.FC = () => {
 
     try {
       const recog = new SpeechRecognitionClass();
-      recog.continuous = true;
+      // One tap captures one utterance. Continuous browser recognition would
+      // keep the microphone alive after the user finished and would make the
+      // page listen without being asked again.
+      recog.continuous = false;
       recog.interimResults = true;
 
       const langConfig = LANGUAGES[currentLang] || LANGUAGES.en;

@@ -237,7 +237,11 @@ fun BlindSightScreen(
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                             .semantics {
                                 role = Role.Button
-                                contentDescription = if (isGlassesConnected) "Glasses connected." else "Glasses disconnected. Using phone fallback."
+                                contentDescription = glassesConnectionLabel(
+                                    uiState.bleLink,
+                                    uiState.bleLastRule,
+                                    uiState.bleError
+                                )
                             },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -249,7 +253,11 @@ fun BlindSightScreen(
                                 .background(if (isGlassesConnected) VividCyan else Color(0xFF64748B))
                         )
                         Text(
-                            text = if (isGlassesConnected) "Glasses Connected" else "Glasses Disconnected",
+                            text = glassesConnectionLabel(
+                                uiState.bleLink,
+                                uiState.bleLastRule,
+                                uiState.bleError
+                            ),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isGlassesConnected) Color.White else textSecondary,
@@ -412,7 +420,11 @@ fun BlindSightScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Glasses Disconnected",
+                        text = glassesConnectionLabel(
+                            uiState.bleLink,
+                            uiState.bleLastRule,
+                            uiState.bleError
+                        ),
                         fontSize = 11.sp,
                         color = textSecondary
                     )
@@ -729,7 +741,7 @@ internal fun glassesConnectionLabel(
         "connected" -> "Glasses connected"
         "scanning" -> "Scanning for glasses"
         "connecting" -> "Connecting to glasses"
-        else -> "Glasses not connected"
+        else -> "Glasses not connected."
     }
     // A failure reason is worth keeping, but only for a state where it explains
     // the label. Reflex-rule text is meaningful once the link is up.

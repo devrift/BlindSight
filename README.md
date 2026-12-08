@@ -2,7 +2,7 @@
 
 **An accessible, voice-first navigation companion and mobility system for blind and low-vision users.**
 
-BlindSight is worn like ordinary glasses rather than carried like a cane. An ESP32 on the frame reads three distance sensors about thirty times a second and speaks warnings through a speaker on the glasses (&lt;25 cm stop protection) with no network involved; a Raspberry Pi runs YOLOv8-nano to describe a scene at roughly 1.5 seconds per frame; and an accessible Android companion adds a hands-free wake word, camera questions, persistent personal memory and four spoken languages (English, Hindi, Punjabi, Bengali).
+BlindSight is worn like ordinary glasses rather than carried like a cane. An ESP32 on the frame reads three distance sensors about thirty times a second and speaks warnings through a speaker on the glasses (&lt;25 cm stop protection) with no network involved; a Raspberry Pi runs YOLOv8-nano to describe a scene at roughly 1.5 seconds per frame; and an accessible Android companion adds tap-to-speak voice control, camera questions, persistent personal memory and four spoken languages (English, Hindi, Punjabi, Bengali).
 
 Licensed MIT — see [LICENSE](LICENSE).
 
@@ -35,7 +35,7 @@ BlindSight partitions system responsibilities across three independent tiers so 
                            ▼
 ┌────────────────────────────────────────────────────────┐
 │  Tier 2 • Native Android Companion App (v1.5)          │
-│  260dp Voice Orb • Hands-Free Wake Word • Memory Bank   │
+│  260dp Voice Orb • Tap to Speak • Memory Bank          │
 │  Fetches Glasses Cam Frame • Multimodal Vision AI      │
 └────────────────────────────────────────────────────────┘
 ```
@@ -45,7 +45,7 @@ BlindSight partitions system responsibilities across three independent tiers so 
 ## Key Capabilities
 
 ### 1. Voice-First Interaction & Accessible UI
-- **Wake Word Detection:** Continuously listens for `"BlindSight"` or `"hey BlindSight"`.
+- **Tap-to-speak:** the Android app and web companion open the microphone only after a tap on the orb. There is no automatic "Hey BlindSight" wake-word detection.
 - **Giant Touch Target:** a 260 dp orb that is also the push-to-talk button, with distinct haptic feedback (215 px in the web app).
 - **Multimodal Scene Vision:** Say *"describe"*, *"what is around me"*, or *"look for me"* to capture the glasses' camera frame and hear what is in front of you. Edge vision takes about 1.5 s per frame on the Pi; when no frame or no model is available the app says so instead of inventing a description.
 - **Sighted Helper Live View:** The Android Camera tab displays the live snapshot streamed from the glasses' camera.
@@ -86,9 +86,9 @@ The distance bands are identical on both (stop under 25 cm, steer 25-45 cm, caut
 
 Stated plainly, because a mobility aid should not be vague about a microphone:
 
-- The app **starts listening as soon as it opens** and keeps listening for the wake word, re-arming about 150 ms after each result. That is the point of a hands-free aid, but it is continuous, not on-demand.
-- Recognition runs through Android's `SpeechRecognizer`, built with `EXTRA_PREFER_OFFLINE = false`, so wake-word audio is **streamed to the device's speech recognition service** rather than kept on the phone.
-- Listening pauses while BlindSight is speaking or recording a request, then resumes.
+- The app opens the microphone only after you tap the center orb, and a recognizer result never starts another session. There is no automatic "Hey BlindSight" or other wake-word listener.
+- Recognition runs through Android's `SpeechRecognizer`, built with `EXTRA_PREFER_OFFLINE = false`, so the tapped utterance is **streamed to the device's speech recognition service** rather than kept on the phone.
+- Listening stops while BlindSight is speaking or processing, and starts again only after another tap.
 - There is **no background recording**: the app declares no `FOREGROUND_SERVICE*` permission and never calls `startForeground()`, so Android withdraws microphone access the moment the app leaves the screen. The two services in the manifest are Android `VoiceInteraction` components, which the system binds only if the user picks BlindSight as their device assistant.
 - The glasses themselves have no microphone. The distance-sensor reflex needs no audio input at all.
 
@@ -170,8 +170,12 @@ figures, not measurements.
 ## Sideloading the Android APK
 
 1. **Direct Download:** Download [`BlindSight.apk`](https://blindsightai.vercel.app/BlindSight.apk) onto your Android phone (`minSdk 26` = Android 8.0 Oreo, `targetSdk 36` = Android 16). That URL always serves the newest CI build; `/version.json` beside it reports the exact version, build number and size, and is what the app polls to announce updates.
+   CI keeps one Android signing key in the encrypted GitHub Actions cache so
+   updates can install in place. Builds published before that change each used a
+   different key; moving from one of those old builds requires one uninstall and
+   reinstall. Later updates keep the same certificate.
 2. **Allow Installation:** When prompted by Android security, allow installation from Unknown Sources for your browser or file manager.
-3. **Launch & Speak:** Grant Microphone and Camera permissions, then tap the center button or say *"BlindSight"* to start navigating.
+3. **Launch & Speak:** Grant Microphone and Camera permissions, then tap the center button to speak. The app does not listen for a wake phrase.
 
 ---
 
@@ -194,9 +198,10 @@ gunicorn --workers 1 --threads 8 --timeout 120 wsgi:app   # from inside edge_ser
 `--workers 1` is a requirement, not a tuning choice. The gateway keeps the last
 vision description, the frame timestamp, `MIC_LOCK`, `ASSISTANT_LOCK` and the
 hourly sweeper thread in process memory, so extra workers each get their own copy
-and the locks stop locking. Threads share it. `edge_server/wsgi.py` also starts
-the wake-word microphone listener, which `python server.py` starts from its
-`__main__` block — code gunicorn never runs.
+and the locks stop locking. Threads share it. `edge_server/wsgi.py` and
+`python server.py` share the same startup policy: no continuous wake-word
+listener. Microphone capture happens only when a client explicitly calls
+`/api/listen` or `/api/transcribe`.
 
 Provider keys belong only on server boundaries. There are two:
 
@@ -250,11 +255,14 @@ exist. `tools/test_edge_server.py` now fails if a documented variable is unread,
 and fails if either is listed while unenforced or enforced while undocumented.
 
 The phone carries no key in a published build. When it has none in its settings
-it asks the gateway on `/api/llm`, so the APK contains no credential to extract;
-the same route accepts a camera frame and answers only after a vision provider
-has received it. Without a reachable gateway, chat falls back to the offline
-answers and scene vision says plainly that it cannot look. `/health` reports
-`groq_proxy_active` so a caller can see whether the gateway can answer for it. The web companion uses
+it asks the configured gateway on `/api/llm`, so the APK contains no credential
+to extract. Camera vision then falls back to the hosted `/api/ai` function, which
+uses the same server-side Vercel provider keys as the web app and answers only
+after a vision provider has received the frame. Chat uses the gateway and then
+its offline answers. The microphone opens only after a tap; there is no
+continuous wake-word listener. `/health` reports
+`groq_proxy_active` so a caller can see whether the gateway can answer for it.
+The web companion uses
 `/api/ai` first and the Pi gateway second; a Vercel deployment with no provider
 key returns `503 no_server_key`, and the browser still tries the configured Pi.
 `tools/check_secrets.py` runs in CI and fails the build on a committed key,

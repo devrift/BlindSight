@@ -146,7 +146,7 @@
                 <strong style="font-size:0.92rem;">In the pocket</strong>
               </div>
               <p style="font-size:0.86rem; color:var(--text-muted); margin:0;">
-                A native Android app, and a web app for iPhone and desktop, listen for a wake word, answer questions and speak in four languages. The glasses send distances over Bluetooth Low Energy.
+                A native Android app, and a web app for iPhone and desktop, answer questions and speak in four languages. The Android app starts listening only when the user taps, and the glasses send distances over Bluetooth Low Energy.
               </p>
             </div>
 
@@ -345,19 +345,18 @@
               it cannot tell you. The Android app can read the <em>phone</em> battery, and does.
             </li>
             <li>
-              <strong>The microphone stays on while the app is open.</strong> That is how a wake word
-              works. Listening pauses while BlindSight speaks or records a request, and Android closes
-              the microphone once the app leaves the screen. The audio goes to Android&rsquo;s speech
-              service rather than staying on the device, which is a real limitation and not something
-              this page will dress up.
+              <strong>The Android microphone is tap-only.</strong> It opens only while the user
+              asks a question, pauses while BlindSight speaks, and closes when the app leaves the
+              screen. There is no continuous wake-word listener. The audio goes to Android&rsquo;s
+              speech service rather than staying on the device, which is a real limitation and not
+              something this page will dress up.
             </li>
             <li>
-              <strong>The automatic updater can be refused by Android.</strong> The continuous
-              integration builds the app with a debug signing key, while the update path expects a
-              release key. Android will reject that install. The app now compares the two signing
-              certificates before it asks anyone to install anything, and says out loud why it is
-              refusing, instead of letting a 23 MB download end in an unreadable system dialog.
-              Fixing the key mismatch itself is still open.
+              <strong>The automatic updater can be refused by Android.</strong> Older continuous
+              integration builds each used a different debug signing key, so Android would not install
+              one over another. The workflow now keeps a stable signing key, and the app compares the
+              two certificates before it asks anyone to install anything, so a one-time reinstall is
+              explained instead of ending in an unreadable system dialog after a 23 MB download.
             </li>
             <li>
               <strong>The web app cannot hear the glasses at all.</strong> Browsers on iPhone and

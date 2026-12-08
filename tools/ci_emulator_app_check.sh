@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Exercise the installed APK in an Android emulator. The caller supplies the
+# currently published APK and the candidate. EXPECT_COMPATIBLE=true asserts a
+# real in-place upgrade; false asserts the exact signature-conflict failure so
+# a future CI key change cannot silently ship a broken update path.
+set -euo pipefail
+
+BASELINE="$1"
+CANDIDATE="$2"
+PACKAGE="com.blindsight.companion"
+EXPECTED_COMPATIBLE="${EXPECT_COMPATIBLE:-false}"
+UI_XML=/tmp/blindsight-ui.xml
+
+dump_ui() {
+    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
+    adb shell cat /sdcard/ui.xml > "$UI_XML"
+}
+
+wait_for_boot() {
+    for _ in $(seq 1 90); do
+        if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+            return 0
+        fi
+        sleep 2
+    done
+    echo "emulator did not finish booting"
+    return 1
+}
+
+wait_for_boot
+adb shell input keyevent KEYCODE_WAKEUP || true
+adb install "$BASELINE"
+BASE_VERSION="$(adb shell dumpsys package "$PACKAGE" | tr -d '\r' | grep -m1 versionCode)"
+echo "Installed baseline: $BASE_VERSION"
+
+set +e
+UPDATE_OUTPUT="$(adb install -r "$CANDIDATE" 2>&1)"
+UPDATE_RC=$?
+set -e
+echo "----- adb install -r output (exit $UPDATE_RC) -----"
+echo "$UPDATE_OUTPUT"
+echo "---------------------------------------------------"
+
+if [ "$EXPECTED_COMPATIBLE" = "true" ]; then
+    if [ $UPDATE_RC -ne 0 ]; then
+        echo "expected an in-place upgrade to succeed"
+        exit 1
+    fi
+    echo "in-place upgrade succeeded"
+else
+    if [ $UPDATE_RC -eq 0 ]; then
+        echo "expected the known signing-key transition to be refused"
+        exit 1
+    fi
+    if ! grep -Eq 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|INSTALL_FAILED_SHARED_USER_INCOMPATIBLE|signatures do not match|INSTALL_FAILED_VERSION_DOWNGRADE' <<<"$UPDATE_OUTPUT"; then
+        echo "install failed for an unexpected reason"
+        exit 1
+    fi
+    echo "Android refused the old-key upgrade as expected; reinstalling candidate for UI checks"
+    adb uninstall "$PACKAGE"
+    adb install "$CANDIDATE"
+fi
+
+for permission in CAMERA RECORD_AUDIO ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION; do
+    adb shell pm grant "$PACKAGE" "android.permission.$permission" 2>/dev/null || true
+done
+
+adb shell am start -n "$PACKAGE/.MainActivity" >/dev/null
+
+FOUND_READY=false
+for _ in $(seq 1 30); do
+    sleep 2
+    dump_ui || continue
+    if grep -q "Tap the center button to speak" "$UI_XML"; then
+        FOUND_READY=true
+        break
+    fi
+done
+if [ "$FOUND_READY" != true ]; then
+    echo "app did not reach the tap-only idle state"
+    cat "$UI_XML" 2>/dev/null || true
+    exit 1
+fi
+
+echo "----- idle UI text -----"
+python3 - "$UI_XML" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+for node in ET.parse(sys.argv[1]).getroot().iter("node"):
+    label = node.attrib.get("text", "") or node.attrib.get("content-desc", "")
+    if label:
+        print(label)
+PY
+echo "-------------------------"
+
+grep -q "Glasses not connected\." "$UI_XML"
+if grep -q "Hey BlindSight" "$UI_XML"; then
+    echo "the UI still advertises a wake phrase"
+    exit 1
+fi
+if grep -q "Listening… Speak your question" "$UI_XML"; then
+    echo "the app opened the microphone without a tap"
+    exit 1
+fi
+
+read -r TAP_X TAP_Y < <(python3 tools/ci_ui_find.py "$UI_XML" "Tap to talk or resume")
+echo "Tapping the center control at $TAP_X,$TAP_Y"
+adb shell input tap "$TAP_X" "$TAP_Y"
+sleep 4
+dump_ui
+if ! grep -q "Listening" "$UI_XML"; then
+    echo "tap did not start a recognition session"
+    cat "$UI_XML"
+    exit 1
+fi
+echo "tap started exactly one recognition session"
+
+# The recognizer timeout is 15 s. Waiting longer proves the session ended and
+# was not re-armed by a no-match/error callback.
+sleep 19
+dump_ui
+if grep -Eq "Listening… Speak your question|Processing your words" "$UI_XML"; then
+    echo "microphone is still active after the tap session should have ended"
+    cat "$UI_XML"
+    exit 1
+fi
+echo "microphone returned to idle and stayed idle"
+
+if adb logcat -d -s AndroidRuntime:E | grep -q "FATAL EXCEPTION"; then
+    echo "app crashed during the UI check"
+    adb logcat -d -s AndroidRuntime:E | tail -80
+    exit 1
+fi
+echo "no AndroidRuntime crash"

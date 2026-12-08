@@ -1,0 +1,52 @@
+name: Keep Android signing key available
+
+# actions/cache evicts entries that have not been read for 7 days. A release
+# built after that eviction would have a new certificate and Android would
+# refuse to install it over the previous app. Refresh the cached key every few
+# days so the certificate stays stable between releases.
+#
+# This is a signing key, not a model-provider credential. It stays in GitHub's
+# encrypted Actions cache and is never committed or uploaded as an artifact.
+
+# Use the same group as the Android publishing job. If both workflows miss the
+# cache at once and generate different keys, one save would lose the race but
+# the other build could already have published with its short-lived key.
+concurrency:
+  group: android-signing-refs/heads/main
+  cancel-in-progress: false
+
+on:
+  schedule:
+    - cron: "17 3 */3 * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  keep-signing-key:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Restore stable Android signing key
+        id: signing-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: debug.keystore
+          key: blindsight-android-signing-v1
+
+      - name: Generate a key only when the cache has none
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated a replacement key. The next release needs one reinstall."
+          else
+            echo "Stable signing key is present; restoring it refreshed its cache lifetime."
+          fi
+
+      - name: Save a newly generated key
+        if: steps.signing-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: debug.keystore
+          key: blindsight-android-signing-v1
