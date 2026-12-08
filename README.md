@@ -116,16 +116,24 @@ the same audio and button pins, and laser time-of-flight ranging instead of
 ultrasonic — a different sensor, a different bus, and one extra problem the cane
 never had: three VL53L0X chips all power up at I²C address `0x29`, so the firmware
 holds each one's XSHUT line low and re-addresses them one at a time to `0x30`,
-`0x31` and `0x32`. That needs a 10 kΩ pulldown on every XSHUT or the bus locks.
+`0x31` and `0x32`. The breakout boards have onboard pull-ups on **XSHUT and
+GPIO1**, not on SDA/SCL. XSHUT is driven by the ESP32, so do not add the old
+10 kΩ XSHUT pulldowns: while the ESP32 pin is high-impedance during reset they
+form a divider with the onboard pull-up and can leave XSHUT at an undefined
+level. GPIO1 is unused.
+
+The XSHUT/GPIO1 pull-ups do **not** bias the I²C bus. SDA and SCL need their own
+pull-ups to 3V3; check whether the breakouts, wiring or another bus device
+provides them before adding a pair near the ESP32.
 
 Configured in `firmware/esp32_glasses/BlindSight_Glasses.ino`:
 
 | Component | Function | ESP32 GPIO | Notes |
 |---|---|---|---|
-| **All 3 VL53L0X** | I²C SDA / SCL | `SDA 21` / `SCL 23` | one shared bus, 400 kHz |
-| **VL53L0X LEFT** | XSHUT → address `0x30` | `GPIO 13` | 10 kΩ pulldown to GND |
-| **VL53L0X CENTRE** | XSHUT → address `0x31` | `GPIO 14` | 10 kΩ pulldown to GND |
-| **VL53L0X RIGHT** | XSHUT → address `0x32` | `GPIO 27` | 10 kΩ pulldown to GND |
+| **All 3 VL53L0X** | I²C SDA / SCL | `SDA 21` / `SCL 23` | one shared bus, 400 kHz; verify separate SDA/SCL pull-ups to 3V3 |
+| **VL53L0X LEFT** | XSHUT → address `0x30` | `GPIO 13` | module pulls XSHUT up; do not add a pulldown |
+| **VL53L0X CENTRE** | XSHUT → address `0x31` | `GPIO 14` | module pulls XSHUT up; do not add a pulldown |
+| **VL53L0X RIGHT** | XSHUT → address `0x32` | `GPIO 27` | module pulls XSHUT up; do not add a pulldown |
 | **PCM5102 I2S DAC** | BCK / WS / DIN | `GPIO 26` / `25` / `22` | as the cane build |
 | **Tactile Push Button** | reflex reading / portal | `GPIO 32` | active LOW; hold ≥3 s opens the setup portal |
 | **ESP32-CAM + OV2640** | image source | — | ESP-NOW to this board, not wired to it |

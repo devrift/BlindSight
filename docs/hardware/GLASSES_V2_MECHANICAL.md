@@ -88,7 +88,9 @@ That lands inside 60–80 g even WITH lenses and a margin for glue.
 ## Assembly order (V2)
 
 1. Print + deburr; dry-fit pods, camera head, hinge connectors.
-2. Solder sensor pigtails (28 AWG), fit 10 k XSHUT pulldowns at the sensors.
+2. Solder sensor pigtails (28 AWG). The module pull-ups are on XSHUT and
+   GPIO1; do not fit external XSHUT pulldowns. GPIO1 stays unconnected unless
+   interrupt firmware is added.
 3. Lay the bundle in the brow channel L→C→R; close the channel plate;
    CA at 3 points only (serviceable).
 4. Camera head + ribbon into bridge channel; clip strain reliefs.

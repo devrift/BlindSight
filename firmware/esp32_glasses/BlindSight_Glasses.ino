@@ -12,7 +12,8 @@
    BlindSight_Main_ESP32.ino, v1.5.0) with the SENSOR LAYER SWAPPED:
      cane    = 3x HC-SR04 ultrasonic (TRIG/ECHO pairs, 1k/2k dividers)
      glasses = 3x VL53L0X ToF on one I2C bus (SDA 21 / SCL 23),
-               XSHUT 13/14/27 with 10 k pulldowns, addresses
+               XSHUT 13/14/27 (module pull-ups on XSHUT + GPIO1;
+               SDA/SCL pull-ups are a separate bus requirement), addresses
                0x30/0x31/0x32 assigned at boot (VL53L0X forgets
                its address on power cycle).
    Everything else - WiFiManager "BlindSight-Setup" captive portal,
@@ -356,7 +357,7 @@ void initToF() {
   Wire.setClock(400000);
   for (int i = 0; i < 3; i++) {
     pinMode(xshutPin[i], OUTPUT);
-    digitalWrite(xshutPin[i], LOW);  // hold in shutdown; 10k pulldown assists
+    digitalWrite(xshutPin[i], LOW);  // hold in shutdown; module pulls it up when released
   }
   delay(150);
   for (int i = 0; i < 3; i++) {

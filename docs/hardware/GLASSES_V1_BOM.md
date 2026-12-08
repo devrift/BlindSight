@@ -20,7 +20,7 @@
 | 9 | Power bank, see sizing table below | 1 | Must output 5 V/2 A honestly (cheap banks lie). | 600–1500 |
 | 10 | Braided USB-A → USB-C cable, ≥24 AWG, ~1 m | 1 | Bank → toolbox; braided survives pocket flexing. | 150–300 |
 | 11 | Electrolytic caps: 1000 µF ≥6.3 V, 470 µF ≥6.3 V | 1+1 | Entry bulk cap + ESP32-CAM brown-out cap. | 20–40 |
-| 12 | 10 kΩ resistors | 3 | XSHUT pulldowns (one per VL53L0X). | 5 |
+| 12 | 2.2–4.7 kΩ resistors, only if the bus has no SDA/SCL pull-ups | 2 | One optional I²C pull-up pair to 3V3. The module pull-ups are on XSHUT and GPIO1, **not SDA/SCL**; do not fit XSHUT pulldowns. | 5 |
 | 13 | 28 AWG silicone wire, assorted | ~3 m | Frame-flex tolerant wiring. | 100–200 |
 | 14 | M2 heat-set inserts + M2 screws | 8+8 | Toolbox lid, sensor pods, CAM clamp. | 100–200 |
 

@@ -7,8 +7,9 @@
 // firmware/FIRMWARE_VARIANTS.md.
 //
 // Sensor layer vs the cane: 3x VL53L0X time-of-flight on one I2C bus
-// (SDA 21 / SCL 23), XSHUT 13/14/27 with 10 k pulldowns, boot-assigned
-// addresses 0x30-0x32. Wi-Fi / edge-server config comes from the
+// (SDA 21 / SCL 23), XSHUT 13/14/27 driven by the ESP32 (modules
+// carry the XSHUT/GPIO1 pull-ups; SDA/SCL pull-ups are separate),
+// boot-assigned addresses 0x30-0x32. Wi-Fi / edge-server config comes from the
 // WiFiManager "BlindSight-Setup" portal + Preferences, same as cane v1.5.
 
 #include "../BlindSight_Glasses.ino"

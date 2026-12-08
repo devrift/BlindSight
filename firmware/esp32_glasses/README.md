@@ -50,7 +50,7 @@ Sensor layer only:
 
 | | Cane (`esp32_main`) | Glasses (`esp32_glasses`) |
 |---|---|---|
-| Range sensors | 3× HC-SR04 ultrasonic, TRIG/ECHO pairs, 1 kΩ/2 kΩ echo dividers | 3× VL53L0X ToF on one I2C bus (SDA 21, SCL 23), XSHUT 13/14/27 with 10 kΩ pulldowns, addresses 0x30/0x31/0x32 assigned at boot |
+| Range sensors | 3× HC-SR04 ultrasonic, TRIG/ECHO pairs, 1 kΩ/2 kΩ echo dividers | 3× VL53L0X ToF on one I2C bus (SDA 21, SCL 23), XSHUT 13/14/27 driven by the ESP32, module pull-ups on XSHUT/GPIO1 only, addresses 0x30/0x31/0x32 assigned at boot |
 | No-target reading | `pulseIn` timeout → 999 cm | ToF timeout / range-status 4-5 → 999 cm (same convention) |
 | All sensors dead | n/a | "Sensors offline. Proceed carefully." — never "Path clear" |
 | Everything else (portal, Preferences, probes, ESP-NOW, WAV guards, bands 25/45/100) | identical | identical |
@@ -60,6 +60,9 @@ The **ESP32-CAM firmware is shared unchanged** (`firmware/esp32_cam/`).
 ## Wiring quick reference (full chart: docs/hardware/GLASSES_V1_PIN_CHART.md)
 
 - I2C: SDA GPIO21, SCL GPIO23 → all three sensors (daisy-chained).
-- XSHUT: L=GPIO13, C=GPIO14, R=GPIO27, **each with a 10 kΩ pulldown to GND**.
+- XSHUT: L=GPIO13, C=GPIO14, R=GPIO27. The modules carry onboard pull-ups on
+  **XSHUT and GPIO1**; do not add external XSHUT pulldowns. GPIO1 is unconnected.
+  Verify separate SDA/SCL pull-ups to 3V3: XSHUT/GPIO1 pull-ups do not bias the
+  I²C bus.
 - VL53 VIN → ESP32 **3V3**, GND common.
 - DAC: BCK 26, WS 25, DIN 22. Button: GPIO32 → GND (INPUT_PULLUP).

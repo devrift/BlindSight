@@ -60,7 +60,7 @@
 <div class="wrap"><ol>
   <li><a href="#system" style="color:#58a6ff">System map — what talks to what, and what cannot</a></li>
   <li><a href="#main" style="color:#58a6ff">Main board — ESP32 DevKit V1 pinout</a></li>
-  <li><a href="#tof" style="color:#58a6ff">The three VL53L0X sensors — shared bus, separate XSHUT, 10 k&Omega; pulldowns</a></li>
+  <li><a href="#tof" style="color:#58a6ff">The three VL53L0X sensors — shared bus, separate XSHUT, module pull-ups</a></li>
   <li><a href="#address" style="color:#58a6ff">Why all three start at 0x29, and the boot sequence that fixes it</a></li>
   <li><a href="#cam" style="color:#58a6ff">ESP32-CAM with OV2640 — power, FPC and flashing</a></li>
   <li><a href="#audio" style="color:#58a6ff">Audio out and the reflex button</a></li>
@@ -139,7 +139,7 @@
   <line x1="283" y1="182" x2="283" y2="168" stroke="#58a6ff" stroke-width="1.6"/>
   <line x1="79" y1="168" x2="330" y2="168" stroke="#58a6ff" stroke-width="1.6"/>
   <line x1="181" y1="168" x2="181" y2="168" stroke="#58a6ff" stroke-width="1.6"/>
-  <text x="205" y="162" fill="#8b949e" font-size="10">XSHUT 13 / 14 / 27 (each with a 10 kΩ pulldown)</text>
+  <text x="205" y="162" fill="#8b949e" font-size="10">XSHUT 13 / 14 / 27 (module onboard pull-ups on XSHUT + GPIO1)</text>
 
   <!-- audio + button -->
   <rect x="346" y="182" width="88" height="62" rx="6" fill="#1c2128" stroke="#d2a8ff" stroke-width="2"/>
@@ -356,9 +356,9 @@ does not follow, the build fails. Anything not in this table is unused by the gl
 <tr><th>Role</th><th>Firmware symbol</th><th>Value</th><th>Connects to</th></tr>
 <tr><td>I&sup2;C data</td><td><code>I2C_SDA</code></td><td>21</td><td>SDA of all three VL53L0X, one shared bus</td></tr>
 <tr><td>I&sup2;C clock</td><td><code>I2C_SCL</code></td><td>23</td><td>SCL of all three VL53L0X</td></tr>
-<tr><td>Left sensor enable</td><td><code>XSHUT_L</code></td><td>13</td><td>VL53L0X #0 XSHUT, with a 10 k&Omega; pulldown to GND</td></tr>
-<tr><td>Centre sensor enable</td><td><code>XSHUT_C</code></td><td>14</td><td>VL53L0X #1 XSHUT, with a 10 k&Omega; pulldown to GND</td></tr>
-<tr><td>Right sensor enable</td><td><code>XSHUT_R</code></td><td>27</td><td>VL53L0X #2 XSHUT, with a 10 k&Omega; pulldown to GND</td></tr>
+<tr><td>Left sensor enable</td><td><code>XSHUT_L</code></td><td>13</td><td>VL53L0X #0 XSHUT; module onboard pull-up, no external pulldown</td></tr>
+<tr><td>Centre sensor enable</td><td><code>XSHUT_C</code></td><td>14</td><td>VL53L0X #1 XSHUT; module onboard pull-up, no external pulldown</td></tr>
+<tr><td>Right sensor enable</td><td><code>XSHUT_R</code></td><td>27</td><td>VL53L0X #2 XSHUT; module onboard pull-up, no external pulldown</td></tr>
 <tr><td>Left sensor address</td><td><code>ADDR_L</code></td><td>0x30</td><td>assigned at boot; all three power up at 0x29</td></tr>
 <tr><td>Centre sensor address</td><td><code>ADDR_C</code></td><td>0x31</td><td>assigned at boot</td></tr>
 <tr><td>Right sensor address</td><td><code>ADDR_R</code></td><td>0x32</td><td>assigned at boot</td></tr>
@@ -370,7 +370,7 @@ does not follow, the build fails. Anything not in this table is unused by the gl
 
 <h2 id="tof">3 · The three VL53L0X sensors</h2>
 <div class="wrap">
-<svg viewBox="0 0 940 430" width="100%" role="img" aria-label="Three VL53L0X sensors on one I2C bus with separate XSHUT lines and 10 kilohm pulldowns">
+<svg viewBox="0 0 940 430" width="100%" role="img" aria-label="Three VL53L0X sensors on one I2C bus with separate XSHUT lines and module pull-ups on XSHUT and GPIO1">
   <!-- ESP32 stub -->
   <rect x="20" y="120" width="120" height="200" rx="10" fill="#1c2128" stroke="#58a6ff" stroke-width="2"/>
   <text x="80" y="150" fill="#58a6ff" font-size="13" font-weight="700" text-anchor="middle">ESP32</text>
@@ -419,7 +419,7 @@ does not follow, the build fails. Anything not in this table is unused by the gl
   <line x1="352" y1="228" x2="416" y2="228" stroke="#58a6ff" stroke-width="2.5"/>
   <line x1="352" y1="360" x2="416" y2="360" stroke="#58a6ff" stroke-width="2.5"/>
   <text x="341" y="404" fill="#58a6ff" font-size="11" text-anchor="middle">SDA 21 / SCL 23 at 400 kHz</text>
-  <text x="341" y="420" fill="#8b949e" font-size="10" text-anchor="middle">no external pull-ups: the breakout boards carry their own</text>
+  <text x="341" y="420" fill="#8b949e" font-size="10" text-anchor="middle">module pull-ups are on XSHUT + GPIO1, NOT SDA/SCL — verify I²C pull-ups separately</text>
 
   <!-- XSHUT lines, each separate -->
   <line x1="140" y1="236" x2="600" y2="236" stroke="#58a6ff" stroke-width="1.8"/>
@@ -429,32 +429,18 @@ does not follow, the build fails. Anything not in this table is unused by the gl
   <path d="M 614 266 L 614 242 L 574 242" fill="none" stroke="#58a6ff" stroke-width="1.8"/>
   <path d="M 628 296 L 628 374 L 574 374" fill="none" stroke="#58a6ff" stroke-width="1.8"/>
 
-  <!-- 10k pulldowns -->
+  <!-- onboard XSHUT/GPIO1 pull-ups; no external pulldowns -->
   <g>
-    <line x1="640" y1="236" x2="660" y2="236" stroke="#8b949e" stroke-width="1.8"/>
-    <rect x="660" y="228" width="42" height="16" rx="3" fill="#21262d" stroke="#f0883e" stroke-width="1.6"/>
-    <text x="681" y="240" fill="#f0c674" font-size="10" text-anchor="middle">10 kΩ</text>
-    <line x1="702" y1="236" x2="726" y2="236" stroke="#8b949e" stroke-width="1.8"/>
-    <line x1="726" y1="222" x2="726" y2="250" stroke="#8b949e" stroke-width="2.5"/>
-
-    <line x1="640" y1="266" x2="660" y2="266" stroke="#8b949e" stroke-width="1.8"/>
-    <rect x="660" y="258" width="42" height="16" rx="3" fill="#21262d" stroke="#f0883e" stroke-width="1.6"/>
-    <text x="681" y="270" fill="#f0c674" font-size="10" text-anchor="middle">10 kΩ</text>
-    <line x1="702" y1="266" x2="726" y2="266" stroke="#8b949e" stroke-width="1.8"/>
-    <line x1="726" y1="252" x2="726" y2="280" stroke="#8b949e" stroke-width="2.5"/>
-
-    <line x1="640" y1="296" x2="660" y2="296" stroke="#8b949e" stroke-width="1.8"/>
-    <rect x="660" y="288" width="42" height="16" rx="3" fill="#21262d" stroke="#f0883e" stroke-width="1.6"/>
-    <text x="681" y="300" fill="#f0c674" font-size="10" text-anchor="middle">10 kΩ</text>
-    <line x1="702" y1="296" x2="726" y2="296" stroke="#8b949e" stroke-width="1.8"/>
-    <line x1="726" y1="282" x2="726" y2="310" stroke="#8b949e" stroke-width="2.5"/>
+    <rect x="652" y="216" width="150" height="90" rx="6" fill="#21262d" stroke="#f0883e" stroke-width="1.6"/>
+    <text x="664" y="236" fill="#f0c674" font-size="10">onboard on each module:</text>
+    <text x="664" y="254" fill="#f0c674" font-size="10">XSHUT pull-up</text>
+    <text x="664" y="272" fill="#f0c674" font-size="10">GPIO1 pull-up</text>
+    <text x="664" y="294" fill="#8b949e" font-size="9.5">GPIO1: not wired</text>
   </g>
-  <text x="681" y="336" fill="#f0c674" font-size="11.5" text-anchor="middle" font-weight="700">to GND</text>
-  <text x="800" y="230" fill="#8b949e" font-size="10.5">XSHUT must read a definite</text>
-  <text x="800" y="246" fill="#8b949e" font-size="10.5">LOW at power-on. Floating</text>
-  <text x="800" y="262" fill="#8b949e" font-size="10.5">means two sensors wake at</text>
-  <text x="800" y="278" fill="#8b949e" font-size="10.5">once, both answer at 0x29,</text>
-  <text x="800" y="294" fill="#8b949e" font-size="10.5">and the bus locks up.</text>
+  <text x="820" y="230" fill="#8b949e" font-size="10.5">SDA and SCL still need</text>
+  <text x="820" y="246" fill="#8b949e" font-size="10.5">separate pull-ups to 3V3.</text>
+  <text x="820" y="266" fill="#8b949e" font-size="10.5">XSHUT/GPIO1 pull-ups do</text>
+  <text x="820" y="282" fill="#8b949e" font-size="10.5">not bias the I²C bus.</text>
 
   <!-- power -->
   <line x1="140" y1="140" x2="390" y2="140" stroke="#3fb950" stroke-width="2.5"/>
@@ -472,6 +458,15 @@ does not follow, the build fails. Anything not in this table is unused by the gl
 </div>
 
 <div class="ok">
+    <strong>XSHUT/GPIO1 pull-ups are not SDA/SCL pull-ups.</strong>
+  These breakouts have onboard pull-ups on <strong>XSHUT and GPIO1</strong>. The ESP32 drives XSHUT directly, so
+  the earlier external 10 k&Omega; pulldowns are not fitted: they contend with the onboard pull-ups while the
+  ESP32 pin is high-impedance during reset. GPIO1 is left
+  unconnected because the firmware polls the sensors. SDA and SCL still need a suitable pull-up pair to 3V3; verify
+  that the breakouts or another device on the bus supplies it before adding one pair near the ESP32.
+</div>
+
+<div class="ok">
   <strong>Mounting.</strong> All three face forward. LEFT and RIGHT sit on the temples and CENTRE between the eyes, so a
   hazard offset to one side is seen by the centre sensor and one flank sensor at once — that pair is what lets the
   firmware choose which way to steer. Rated range is about 2 m; indoors, in real light, expect roughly 1.2 m.
@@ -482,7 +477,7 @@ does not follow, the build fails. Anything not in this table is unused by the gl
 <p>All three VL53L0X chips power up at the <strong>same</strong> factory address, <code>0x29</code>, and they forget any
 address you give them on every reset. Three devices on one bus answering one address is not a conflict the firmware can
 talk its way out of — the bus just locks. XSHUT is the way out: holding a sensor's XSHUT low keeps it off the bus
-entirely, so the ESP32 can wake them one at a time and give each a permanent address.</p>
+entirely, so the ESP32 can wake them one at a time and give each a new address for this power-on session.</p>
 <table>
 <tr><th>Step</th><th>Firmware action</th><th>Bus state</th></tr>
 <tr><td>1</td><td>Drive XSHUT 13, 14 and 27 all LOW</td><td>All three sensors off the bus. Empty.</td></tr>
@@ -493,9 +488,12 @@ entirely, so the ESP32 can wake them one at a time and give each a permanent add
 <tr><td>6</td><td>Each sensor is pinged; a failure sets <code>tofOk[i] = false</code></td><td>That channel reads <code>999</code> forever, never a guess.</td></tr>
 </table>
 <div class="bad">
-  <strong>Without the 10 k&Omega; pulldowns this sequence fails at step 2.</strong> A floating XSHUT can read high on its
-  own, so two sensors wake together and both answer at <code>0x29</code>. The serial log then shows more than one
-  <code>0x29</code> in the I&sup2;C scan, or no sensors at all.
+  <strong>An XSHUT held at the wrong level breaks the wake-up sequence.</strong>
+  The modules already pull XSHUT up; do not fit the old external 10 k&Omega; pulldowns. While the ESP32 pin is
+  high-impedance during reset they form a divider with the onboard pull-up and can leave XSHUT neither cleanly high
+  nor low before the firmware takes control. During steps 1–2, each inactive XSHUT must measure close to 0 V and the
+  active one close to 3.3 V. A scanner shows only the address <code>0x29</code> once, even if several sensors answer
+  together; it cannot count devices sharing that address.
 </div>
 </div>
 
@@ -869,11 +867,12 @@ floor derived from how long the words take to say. A clip that does not contain 
 <ol>
   <li>Multimeter on continuity: the 5 V rail reaches every 5 V pin, and the star ground reaches every GND.</li>
   <li>Continuity between 5 V and GND anywhere on the build must read <strong>open</strong>. If it beeps, stop.</li>
-  <li>Confirm each XSHUT line has its 10 k&Omega; pulldown fitted to GND.</li>
+  <li>With power off, check for SDA/SCL shorts and confirm the separate SDA/SCL pull-ups to 3V3. The module's XSHUT/GPIO1 pull-ups do not bias the I&sup2;C bus.</li>
+  <li>Confirm every XSHUT wire is connected and remove any old external XSHUT pulldowns; the modules already pull XSHUT and GPIO1 up.</li>
   <li>Confirm the OV2640 FPC contacts face the right way and the socket latch is closed.</li>
   <li>Confirm the bulk capacitors are across the ESP32-CAM's 5 V and GND, as close to the board as the leads allow, with the polarity right.</li>
   <li>Power up and watch the serial monitor. The I&sup2;C scan must show <strong>exactly one</strong> <code>0x29</code> while a single sensor is manually woken, then report each as <code>online at 0x30</code>, <code>0x31</code>, <code>0x32</code>.</li>
-  <li>More than one <code>0x29</code> at once means a floating XSHUT. Fix the pulldown before going further.</li>
+  <li>If a sensor does not appear at its assigned address, check its XSHUT voltage during the wake sequence and isolate it from the others. A scanner cannot distinguish multiple devices sharing <code>0x29</code>.</li>
   <li>Press the button once with nothing in front of the glasses: expect a spoken reading, not silence and not a portal.</li>
   <li>Hand about 20 cm from the centre sensor: expect "Stop. Obstacle very close ahead."</li>
   <li>About 35 cm with a hand offset to one side: expect a steer clip naming the <em>open</em> side.</li>
