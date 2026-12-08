@@ -103,4 +103,4 @@ jobs:
           gh api "repos/${{ github.repository }}/issues/$NUMBER/comments" \
             -f body="Android emulator check failed. Log tail:
 
-$BODY"
+          $BODY"
