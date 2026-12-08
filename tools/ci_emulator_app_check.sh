@@ -142,9 +142,12 @@ echo "microphone returned to idle and stayed idle"
 # Camera: double-tap the same center control and require a real, hosted
 # vision answer for the frame captured by the emulator. This is deliberately
 # after the tap-only test so a camera response cannot hide an always-on mic.
-adb shell input tap "$TAP_X" "$TAP_Y"
-sleep 0.12
-adb shell input tap "$TAP_X" "$TAP_Y"
+dump_ui || true
+read -r VISION_X VISION_Y < <(python3 tools/ci_ui_find.py "$UI_XML" "Tap Lower Glass to Talk")
+echo "Double-tapping the lower glass at $VISION_X,$VISION_Y"
+adb shell input tap "$VISION_X" "$VISION_Y"
+sleep 0.20
+adb shell input tap "$VISION_X" "$VISION_Y"
 VISION_RESULT=""
 for _ in $(seq 1 35); do
     sleep 2
