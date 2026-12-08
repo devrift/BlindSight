@@ -17,6 +17,7 @@ on:
   pull_request:
     paths:
       - "app/**"
+      - "api/**"
       - ".github/workflows/android-app-check.yml"
       - "tools/ci_emulator_app_check.sh"
       - "tools/ci_ui_find.py"
@@ -61,11 +62,34 @@ jobs:
               -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Resolve the deployed preview to test
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          URL=""
+          if [ -n "$PR_NUMBER" ]; then
+            for _ in $(seq 1 18); do
+              URL="$(gh api "repos/${{ github.repository }}/issues/$PR_NUMBER/comments" \
+                --jq '.[].body' 2>/dev/null \
+                | grep -oE 'https://blindsight-git-[a-zA-Z0-9.-]+\.vercel\.app' \
+                | tail -1 || true)"
+              if [ -n "$URL" ]; then break; fi
+              sleep 10
+            done
+          fi
+          if [ -z "$URL" ]; then URL="https://blindsightai.vercel.app"; fi
+          echo "Testing camera vision against $URL"
+          echo "base=$URL" >> "$GITHUB_OUTPUT"
+
       - name: Build candidate APK
         run: |
           gradle --console=plain assembleDebug \
             -PbsVersionCode=999999 \
-            -PbsVersionName="9.9.test" >/tmp/gradle-app-check.log 2>&1 || {
+            -PbsVersionName="9.9.test" \
+            -PbsHostedVisionUrl="${{ steps.preview.outputs.base }}/api/ai" \
+            >/tmp/gradle-app-check.log 2>&1 || {
               tail -80 /tmp/gradle-app-check.log
               exit 1
             }

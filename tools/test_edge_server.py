@@ -2460,10 +2460,14 @@ def main() -> int:
     check("Android accepts only a reply that confirms image attachment",
           "json.optBoolean(\"image_attached\", false)" in android_repo
           and "json.optBoolean(\"imageAttached\", false)" in android_repo)
+    android_gradle = (REPO_ROOT / "app" / "build.gradle.kts").read_text()
     check("Android camera vision also works without a local Pi gateway",
-          'private const val HOSTED_VISION_URL = "https://blindsightai.vercel.app/api/ai"'
-          in android_repo
-          and 'url = HOSTED_VISION_URL' in android_repo)
+          'private val hostedVisionUrl = BuildConfig.HOSTED_VISION_URL' in android_repo
+          and 'url = hostedVisionUrl' in android_repo
+          and '?: "https://blindsightai.vercel.app/api/ai"' in android_gradle)
+    check("the emulator can point the real camera flow at the release preview",
+          'buildConfigField("String", "HOSTED_VISION_URL"' in android_gradle
+          and 'bsHostedVisionUrl' in android_gradle)
     check("the hosted vision fallback never receives the Pi gateway token",
           "if (attachGatewayToken) attachGatewayAuthorization(this)" in android_repo
           and "attachGatewayToken = false" in android_repo)

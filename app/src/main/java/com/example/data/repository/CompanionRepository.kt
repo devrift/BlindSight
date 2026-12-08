@@ -8,6 +8,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.BatteryManager
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.model.ChatMessage
 import com.example.data.model.CameraFrameData
 import com.example.data.model.CameraSource
@@ -37,8 +38,9 @@ class CompanionRepository(private val context: Context) {
     companion object {
         // Same-origin hosted vision. The phone can use this when no Raspberry Pi
         // gateway is configured, and the provider key stays in Vercel's
-        // server-only environment just as it does on the Pi.
-        private const val HOSTED_VISION_URL = "https://blindsightai.vercel.app/api/ai"
+        // server-only environment just as it does on the Pi. CI can point the
+        // same code at a Vercel preview to test the server being shipped.
+        private val hostedVisionUrl = BuildConfig.HOSTED_VISION_URL
     }
 
     private val locationWeatherHelper = com.example.service.LocationWeatherHelper(context)
@@ -1532,7 +1534,7 @@ class CompanionRepository(private val context: Context) {
         // {reply, imageAttached} and applies the same server-side provider
         // configuration as the web app. No provider key is in this APK.
         queryVisionEndpoint(
-            url = HOSTED_VISION_URL,
+            url = hostedVisionUrl,
             body = body,
             attachGatewayToken = false
         )
