@@ -14,10 +14,10 @@ android {
 
   defaultConfig {
     applicationId = "com.example"
-    minSdk = 24
+    minSdk = 26
     targetSdk = 36
-    versionCode = 16
-    versionName = "1.7.9"
+    versionCode = 18
+    versionName = "1.8.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
