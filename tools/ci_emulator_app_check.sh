@@ -34,10 +34,12 @@ adb install "$BASELINE"
 BASE_VERSION="$(adb shell dumpsys package "$PACKAGE" | tr -d '\r' | grep 'versionCode' | tail -n 1)"
 echo "Installed baseline: $BASE_VERSION"
 
-set +e
-UPDATE_OUTPUT="$(adb install -r "$CANDIDATE" 2>&1)"
-UPDATE_RC=$?
-set -e
+# The expected signature-transition failure must not trip the ERR trap.
+if UPDATE_OUTPUT="$(adb install -r "$CANDIDATE" 2>&1)"; then
+    UPDATE_RC=0
+else
+    UPDATE_RC=$?
+fi
 echo "----- adb install -r output (exit $UPDATE_RC) -----"
 echo "$UPDATE_OUTPUT"
 echo "---------------------------------------------------"
