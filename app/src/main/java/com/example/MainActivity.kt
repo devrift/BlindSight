@@ -29,6 +29,10 @@ class MainActivity : ComponentActivity() {
                     contract = ActivityResultContracts.RequestMultiplePermissions()
                 ) { permissions ->
                     val audioGranted = permissions[Manifest.permission.RECORD_AUDIO] ?: false
+                    val cameraGranted = permissions[Manifest.permission.CAMERA] ?: false
+                    if (cameraGranted) {
+                        viewModel.onCameraPermissionGranted()
+                    }
                     if (audioGranted) {
                         viewModel.onMicrophonePermissionGranted()
                         viewModel.speak("Microphone access ready. Say Hey BlindSight or tap the center button to speak.")
@@ -75,6 +79,9 @@ class MainActivity : ComponentActivity() {
                     } else {
                         viewModel.onMicrophonePermissionGranted()
                     }
+                    if (hasCamera) {
+                        viewModel.onCameraPermissionGranted()
+                    }
                 }
 
                 BlindSightScreen(viewModel = viewModel)
@@ -88,6 +95,7 @@ class MainActivity : ComponentActivity() {
         checkAssistantLaunch(intent)
         viewModel.checkPendingUpdateInstall()
         viewModel.refreshInstallPermissionStatus()
+        viewModel.refreshCameraPermission()
         viewModel.resumeWakeWordListening()
     }
 

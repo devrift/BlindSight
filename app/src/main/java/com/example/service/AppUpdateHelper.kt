@@ -48,9 +48,10 @@ class AppUpdateHelper(private val context: Context) {
         onError: ((String) -> Unit)? = null
     ) {
         thread(name = "BlindSightUpdateCheck") {
+            var conn: HttpURLConnection? = null
             try {
                 val url = URL(versionUrl)
-                val conn = url.openConnection() as HttpURLConnection
+                conn = url.openConnection() as HttpURLConnection
                 conn.connectTimeout = 4000
                 conn.readTimeout = 4000
                 conn.requestMethod = "GET"
@@ -81,6 +82,8 @@ class AppUpdateHelper(private val context: Context) {
             } catch (e: Exception) {
                 Log.w(tag, "Update check failed: ${e.message}")
                 mainHandler.post { onError?.invoke(e.message ?: "Network error") ?: onResult(null) }
+            } finally {
+                conn?.disconnect()
             }
         }
     }
@@ -126,9 +129,10 @@ class AppUpdateHelper(private val context: Context) {
         onError: (String) -> Unit
     ) {
         thread(name = "BlindSightApkDownload") {
+            var conn: HttpURLConnection? = null
             try {
                 val url = URL(info.apkUrl)
-                val conn = url.openConnection() as HttpURLConnection
+                conn = url.openConnection() as HttpURLConnection
                 conn.connectTimeout = 8000
                 conn.readTimeout = 30000
                 conn.requestMethod = "GET"
@@ -172,6 +176,8 @@ class AppUpdateHelper(private val context: Context) {
             } catch (e: Exception) {
                 Log.e(tag, "Failed downloading update: ${e.message}", e)
                 mainHandler.post { onError(e.message ?: "Failed downloading update") }
+            } finally {
+                conn?.disconnect()
             }
         }
     }

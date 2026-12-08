@@ -59,7 +59,7 @@ export class VisionAiService {
     const prompt = customPrompt || (langCode === 'hi'
       ? 'आगे क्या दिख रहा है? बाधाओं और रास्ते का स्पष्ट 1-2 वाक्यों में वर्णन करें।'
       : 'Describe what is directly in front of the user in 1-2 clear, spatial sentences focusing on immediate obstacles, ground level, and clear walking paths.');
-    const geminiReply = await this.queryGeminiDirect(prompt, imageDataUrl, langCode);
+    const geminiReply = await this.queryGeminiDirect(prompt, imageDataUrl, langCode, true);
     if (geminiReply) return geminiReply;
     return await this.queryGroqDirect(prompt, langCode, imageDataUrl);
   }
@@ -101,11 +101,13 @@ Append actions cleanly when requested:
 - Set Reminder: [ACTION:SET_REMINDER:text]
 - Open App: [ACTION:OPEN_APP:name]`;
 
-    const models = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
+    const models = imageDataUrl
+      ? ['qwen/qwen3.8-27b']
+      : ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
     for (const model of models) {
       try {
         const ctrl = new AbortController();
-        const timeout = setTimeout(() => ctrl.abort(), 6000);
+        const timeout = setTimeout(() => ctrl.abort(), 12000);
 
         let messages: any[];
         if (imageDataUrl && model === 'qwen/qwen3.8-27b') {
@@ -138,14 +140,15 @@ Append actions cleanly when requested:
             model,
             messages,
             temperature: 0.2,
-            max_tokens: 40
+            max_tokens: 180
           }),
           signal: ctrl.signal
         });
         clearTimeout(timeout);
         if (res.ok) {
           const data = await res.json();
-          const content = data?.choices?.[0]?.message?.content?.trim();
+          const rawContent = data?.choices?.[0]?.message?.content || '';
+          const content = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
           const latency = Math.round(performance.now() - t0);
           if (content) {
             ReflexService.recordCapture(latency, imageDataUrl ? Math.round(imageDataUrl.length * 0.75) : 800, 30, `Groq ${model}`);
@@ -261,15 +264,18 @@ Append actions cleanly when requested:
       }
 
       const candidateModels = [
-        'gemini-2.0-flash',
-        'gemini-1.5-flash'
+        'gemini-3.5-flash-lite',
+        'gemini-flash-lite-latest',
+        'gemini-3.5-flash',
+        'gemini-3.1-flash-lite',
+        'gemini-3.8-flash'
       ];
 
       for (const model of candidateModels) {
         try {
           const t0 = performance.now();
           const ctrl = new AbortController();
-          const timeout = setTimeout(() => ctrl.abort(), 7000);
+          const timeout = setTimeout(() => ctrl.abort(), 15000);
           const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -277,7 +283,7 @@ Append actions cleanly when requested:
               contents: [{ parts }],
               generationConfig: {
                 temperature: 0.2,
-                maxOutputTokens: 120
+                maxOutputTokens: 180
               }
             }),
             signal: ctrl.signal
@@ -286,15 +292,17 @@ Append actions cleanly when requested:
 
           if (res.ok) {
             const data = await res.json();
-            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+            const resParts: any[] = data?.candidates?.[0]?.content?.parts || [];
+            const nonThought = resParts.filter((p) => !p?.thought && typeof p?.text === 'string' && p.text.trim());
+            const text = nonThought.length > 0 ? nonThought[nonThought.length - 1].text.trim() : '';
             const latency = Math.round(performance.now() - t0);
-            if (text && text.trim()) {
+            if (text) {
               ReflexService.recordCapture(latency, payloadBytes, 32, model);
-              return text.trim();
+              return text;
             }
           } else if (res.status === 429) {
             ReflexService.recordFallback(`Gemini ${model} 429 Rate Limit`, 'Groq LPU 120B');
-            break; // Immediately break to Groq fallback without freezing UI!
+            continue;
           }
         } catch {
           ReflexService.recordFallback(`Gemini ${model} Network Timeout`, 'Groq LPU 120B');

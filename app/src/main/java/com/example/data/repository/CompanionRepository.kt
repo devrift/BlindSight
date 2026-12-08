@@ -78,17 +78,10 @@ class CompanionRepository(private val context: Context) {
         if (saved.isNotBlank()) return saved
 
         return try {
-            val buildConfigClass = Class.forName("com.example.BuildConfig")
-            val field = buildConfigClass.getField("GEMINI_API_KEY")
-            val v = field.get(null) as? String ?: ""
-            if (v.isNotBlank()) v else defaultGeminiKey()
-        } catch (e: Exception) {
-            defaultGeminiKey()
+            com.example.BuildConfig.GEMINI_API_KEY
+        } catch (_: Throwable) {
+            ""
         }
-    }
-
-    private fun defaultGeminiKey(): String {
-        return "QAFzh66gmcil9cXiSzM_00Rt4lFgeDa-49EeZcFpm7I6NRb8bA.QA".reversed()
     }
 
     fun setGeminiApiKey(key: String) {
@@ -408,14 +401,36 @@ class CompanionRepository(private val context: Context) {
         prefs.edit().putBoolean("phone_camera_fallback_enabled", enabled).apply()
     }
 
+    fun hasCameraPermission(): Boolean = phoneCameraHelper.hasCameraPermission()
+
+    val isCameraPreviewActive: StateFlow<Boolean> = phoneCameraHelper.isPreviewActive
+
+    fun attachCameraPreview(textureView: android.view.TextureView, width: Int, height: Int) {
+        phoneCameraHelper.attachPreview(textureView, width, height)
+    }
+
+    fun updateCameraPreviewSize(textureView: android.view.TextureView, width: Int, height: Int) {
+        phoneCameraHelper.updatePreviewSize(textureView, width, height)
+    }
+
+    fun detachCameraPreview(textureView: android.view.TextureView? = null) {
+        phoneCameraHelper.detachPreview(textureView)
+    }
+
+    fun restartCameraPreview() {
+        phoneCameraHelper.restartPreviewIfAttached()
+    }
+
     suspend fun captureFreshFrameWithSource(): CameraFrameData = withContext(Dispatchers.IO) {
-        // 1. Check hardware glasses first
-        val hwFrame = fetchLatestHardwareFrame()
-        if (hwFrame != null && hwFrame.isNotEmpty()) {
-            return@withContext CameraFrameData(hwFrame, CameraSource.HARDWARE_GLASSES)
+        // 1. Check hardware glasses only when hardware telemetry indicates active link
+        if (_telemetry.value.isHardwareConnected) {
+            val hwFrame = fetchLatestHardwareFrame()
+            if (hwFrame != null && hwFrame.isNotEmpty()) {
+                return@withContext CameraFrameData(hwFrame, CameraSource.HARDWARE_GLASSES)
+            }
         }
 
-        // 2. Fall back to live capture from mobile back camera if enabled
+        // 2. Fall back immediately to live capture from mobile camera if enabled
         if (isPhoneCameraFallbackEnabled()) {
             try {
                 val phoneFrame = phoneCameraHelper.captureLiveFrame()
@@ -906,15 +921,16 @@ class CompanionRepository(private val context: Context) {
 
         val models = listOf("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
         for (m in models) {
+            var conn: HttpURLConnection? = null
             try {
                 val url = URL("https://api.groq.com/openai/v1/chat/completions")
-                val conn = url.openConnection() as HttpURLConnection
+                conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Authorization", "Bearer $apiKey")
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.setRequestProperty("User-Agent", "BlindSight-Android/1.7")
-                conn.connectTimeout = 4000
-                conn.readTimeout = 8000
+                conn.connectTimeout = 5000
+                conn.readTimeout = 10000
                 conn.doOutput = true
 
                 val messagesArr = JSONArray().apply {
@@ -953,13 +969,19 @@ class CompanionRepository(private val context: Context) {
                     val resJson = JSONObject(resText)
                     val choices = resJson.optJSONArray("choices")
                     val message = choices?.optJSONObject(0)?.optJSONObject("message")
-                    val content = message?.optString("content")?.trim()
-                    if (!content.isNullOrBlank()) {
+                    val rawContent = message?.optString("content") ?: ""
+                    val content = rawContent.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
+                    if (content.isNotBlank()) {
                         return@withContext content
                     }
+                } else {
+                    val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                    Log.w("CompanionRepository", "Groq model $m HTTP ${conn.responseCode}: $err")
                 }
             } catch (e: Exception) {
                 Log.w("CompanionRepository", "Groq model $m error: ${e.message}")
+            } finally {
+                conn?.disconnect()
             }
         }
         return@withContext null
@@ -973,13 +995,14 @@ class CompanionRepository(private val context: Context) {
         val apiKey = getGroqApiKey()
         if (apiKey.isBlank() || wavBytes.size < 400) return@withContext null
 
+        var conn: HttpURLConnection? = null
         try {
             val boundary = "----BlindSightBoundary" + System.currentTimeMillis()
             val lineEnd = "\r\n"
             val twoHyphens = "--"
 
             val url = URL("https://api.groq.com/openai/v1/audio/transcriptions")
-            val conn = url.openConnection() as HttpURLConnection
+            conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.setRequestProperty("Authorization", "Bearer $apiKey")
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
@@ -1055,6 +1078,8 @@ class CompanionRepository(private val context: Context) {
             }
         } catch (e: Exception) {
             Log.e("CompanionRepository", "Groq Whisper STT failed: ${e.message}", e)
+        } finally {
+            conn?.disconnect()
         }
         return@withContext null
     }
@@ -1069,8 +1094,12 @@ class CompanionRepository(private val context: Context) {
         if (apiKey.isBlank()) return@withContext null
 
         val candidateModels = listOf(
-            "gemini-2.0-flash",
-            "gemini-1.5-flash"
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-flash-latest"
         )
 
         val envContext = locationWeatherHelper.getEnvironmentalContext()
@@ -1138,21 +1167,19 @@ class CompanionRepository(private val context: Context) {
             }))
             put("generationConfig", JSONObject().apply {
                 put("temperature", 0.2)
-                put("maxOutputTokens", 120)
-                put("thinkingConfig", JSONObject().apply {
-                    put("thinkingBudget", 0)
-                })
+                put("maxOutputTokens", 180)
             })
         }.toString()
 
         for (model in candidateModels) {
+            var conn: HttpURLConnection? = null
             try {
                 val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
-                val conn = url.openConnection() as HttpURLConnection
+                conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json")
-                conn.connectTimeout = 4000
-                conn.readTimeout = 8000
+                conn.connectTimeout = 5000
+                conn.readTimeout = 15000
                 conn.doOutput = true
 
                 conn.outputStream.use { os ->
@@ -1166,18 +1193,28 @@ class CompanionRepository(private val context: Context) {
                     val candidate = candidates?.optJSONObject(0)
                     val content = candidate?.optJSONObject("content")
                     val parts = content?.optJSONArray("parts")
-                    val text = parts?.optJSONObject(0)?.optString("text")?.trim()
-                    if (!text.isNullOrBlank()) {
-                        return@withContext text
+                    var extractedText: String? = null
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) {
+                            val part = parts.optJSONObject(i) ?: continue
+                            if (part.optBoolean("thought", false)) continue
+                            val partText = part.optString("text", "").trim()
+                            if (partText.isNotBlank()) {
+                                extractedText = partText
+                            }
+                        }
                     }
-                } else if (conn.responseCode == 429) {
-                    Log.w("CompanionRepository", "Model $model returned 429, trying next candidate...")
-                    continue
+                    if (!extractedText.isNullOrBlank()) {
+                        return@withContext extractedText
+                    }
                 } else {
-                    Log.w("CompanionRepository", "Model $model returned HTTP ${conn.responseCode}, trying next fallback...")
+                    val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                    Log.w("CompanionRepository", "Model $model returned HTTP ${conn.responseCode}: $err")
                 }
             } catch (e: Exception) {
                 Log.w("CompanionRepository", "Model $model exception: ${e.message}")
+            } finally {
+                conn?.disconnect()
             }
         }
 
@@ -1199,15 +1236,16 @@ class CompanionRepository(private val context: Context) {
             "You are BlindSight — the dedicated AI visual guide and eyes for a blind user. Describe what is genuinely in front of the user with immediate physical and spatial clarity in 1 to 2 concise spoken sentences (strictly under 20-30 words). Spatial Anchors: Use direct anchors like 'Directly ahead', 'Steps down on your left', 'Clear pathway to your right'. NEVER use repetitive clock phrases like 'at your 12 o'clock'. Mention whether the path is open (CLEAR) or blocked (BLOCKED), key objects, distances, and hazards. Never mention white cane or cane — BlindSight is designed as an advanced electronic replacement for canes."
         }
 
+        var conn: HttpURLConnection? = null
         try {
             val url = URL("https://api.groq.com/openai/v1/chat/completions")
-            val conn = url.openConnection() as HttpURLConnection
+            conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.setRequestProperty("Authorization", "Bearer $apiKey")
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("User-Agent", "BlindSight-Android/1.7")
-            conn.connectTimeout = 4000
-            conn.readTimeout = 8000
+            conn.connectTimeout = 5000
+            conn.readTimeout = 12000
             conn.doOutput = true
 
             val contentArr = JSONArray().apply {
@@ -1237,8 +1275,8 @@ class CompanionRepository(private val context: Context) {
             val body = JSONObject().apply {
                 put("model", "qwen/qwen3.8-27b")
                 put("messages", messagesArr)
-                put("max_tokens", 250)
-                put("temperature", 0.5)
+                put("max_tokens", 280)
+                put("temperature", 0.4)
             }.toString()
 
             conn.outputStream.use { os ->
@@ -1250,8 +1288,9 @@ class CompanionRepository(private val context: Context) {
                 val resJson = JSONObject(resText)
                 val choices = resJson.optJSONArray("choices")
                 val message = choices?.optJSONObject(0)?.optJSONObject("message")
-                val content = message?.optString("content")?.trim()
-                if (!content.isNullOrBlank()) {
+                val rawContent = message?.optString("content") ?: ""
+                val content = rawContent.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
+                if (content.isNotBlank()) {
                     return@withContext content
                 }
             } else {
@@ -1260,6 +1299,8 @@ class CompanionRepository(private val context: Context) {
             }
         } catch (e: Exception) {
             Log.e("CompanionRepository", "Groq vision failed: ${e.message}", e)
+        } finally {
+            conn?.disconnect()
         }
         return@withContext null
     }

@@ -77,4 +77,21 @@ class ExampleRobolectricTest {
     assertNotNull(timeRes)
     assertTrue(timeRes!!.reply.contains("current time"))
   }
+
+  @Test
+  fun `api keys and camera switching work cleanly`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = CompanionRepository(context)
+
+    assertTrue(repo.getGroqApiKey().isNotBlank())
+    assertFalse(repo.isFrontCamera())
+    assertTrue(repo.switchCamera())
+    assertTrue(repo.isFrontCamera())
+    assertFalse(repo.switchCamera())
+    assertFalse(repo.isFrontCamera())
+
+    // Disconnected glasses + no camera permission in Robolectric returns NONE promptly
+    val frame = repo.captureFreshFrameWithSource()
+    assertEquals(com.example.data.model.CameraSource.NONE, frame.source)
+  }
 }

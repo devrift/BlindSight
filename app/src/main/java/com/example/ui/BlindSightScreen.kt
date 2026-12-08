@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.graphics.BitmapFactory
+import android.graphics.SurfaceTexture
+import android.view.TextureView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,14 +29,17 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.StopCircle
@@ -49,6 +55,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import com.example.data.model.AppState
 import com.example.service.UpdateDownloadState
@@ -136,51 +144,25 @@ fun BlindSightScreen(
         }
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.detachCameraPreview()
+        }
+    }
+
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            // Global Gesture Detector for Blind Ergonomics:
-            // 2 fingers = Silence speech
-            // Double tap = Describe camera scene
-            // Single tap = Talk / Mic / Resume
+            // Global two-finger safety gesture: instantly silence speech anywhere
             .pointerInput(Unit) {
-                var lastTapTime = 0L
-                var tapCount = 0
-                var tapJob: Job? = null
-
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Main)
                         val pressedPointers = event.changes.filter { it.pressed }
                         val downChanges = event.changes.filter { it.changedToDown() }
-
-                        // 1. Two-finger tap: instantly silence speech
                         if (pressedPointers.size >= 2 || downChanges.size >= 2) {
-                            tapJob?.cancel()
-                            lastTapTime = 0L
-                            tapCount = 0
                             event.changes.forEach { it.consume() }
                             viewModel.stopSpeaking()
-                        } else if (downChanges.size == 1) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastTapTime < 380L) {
-                                tapCount++
-                            } else {
-                                tapCount = 1
-                            }
-                            lastTapTime = now
-
-                            tapJob?.cancel()
-                            tapJob = coroutineScope.launch {
-                                delay(320L)
-                                when (tapCount) {
-                                    1 -> viewModel.onTactileSingleTap()
-                                    2 -> viewModel.onTactileDoubleTap()
-                                    3 -> viewModel.onTactileTripleTap()
-                                    else -> viewModel.onTactileSingleTap()
-                                }
-                                tapCount = 0
-                            }
                         }
                     }
                 }
@@ -195,12 +177,12 @@ fun BlindSightScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // =================================================================
-            // 1. TOP HEADER: Functional Connection Chips, Separated Hitbox Theme Switch & Settings
+            // 1. TOP HEADER: Connection Chip, Lens Switch, Status, Theme & Settings
             // =================================================================
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -220,7 +202,7 @@ fun BlindSightScreen(
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                             .semantics {
                                 role = Role.Button
-                                contentDescription = if (isGlassesConnected) "Glasses connected." else "Glasses disconnected. Using phone fallback."
+                                contentDescription = if (isGlassesConnected) "Glasses connected." else "Glasses disconnected. Using phone camera fallback."
                             },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -232,7 +214,7 @@ fun BlindSightScreen(
                                 .background(if (isGlassesConnected) VividCyan else Color(0xFF64748B))
                         )
                         Text(
-                            text = if (isGlassesConnected) "Glasses Connected" else "Glasses Disconnected",
+                            text = if (isGlassesConnected) "Glasses Live" else "Glasses Off",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isGlassesConnected) Color.White else textSecondary,
@@ -240,17 +222,22 @@ fun BlindSightScreen(
                         )
                     }
 
-                    // Active Sensor Lens Chip (Tap to Flip Camera)
+                    // Active Sensor Lens Chip (Tap to Flip Front/Back Phone Camera)
+                    val lensLabel = when {
+                        isGlassesConnected -> "Glasses"
+                        uiState.isFrontCamera -> "Front"
+                        else -> "Back Cam"
+                    }
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(18.dp))
                             .background(glassBg)
                             .border(1.dp, LiquidGlassBorder, RoundedCornerShape(18.dp))
-                            .clickable { viewModel.onGiantMicClick() }
+                            .clickable { viewModel.switchCamera() }
                             .padding(horizontal = 9.dp, vertical = 6.dp)
                             .semantics {
                                 role = Role.Button
-                                contentDescription = "Active camera lens."
+                                contentDescription = "Active lens: $lensLabel. Tap to flip camera."
                             },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -262,7 +249,7 @@ fun BlindSightScreen(
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = "Camera",
+                            text = lensLabel,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = textSecondary,
@@ -276,7 +263,6 @@ fun BlindSightScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Subtle Audio Level / Listening Dot
                     val isListening = uiState.appState == AppState.COMMAND_LISTENING || uiState.appState == AppState.WAKE_LISTENING
                     Box(
                         modifier = Modifier
@@ -285,7 +271,6 @@ fun BlindSightScreen(
                             .background(if (isListening) VividCyan else Color(0xFF334155))
                     )
 
-                    // Stop Speech button visible when speaking
                     AnimatedVisibility(
                         visible = uiState.appState == AppState.SPEAKING,
                         enter = fadeIn(),
@@ -308,7 +293,6 @@ fun BlindSightScreen(
                         }
                     }
 
-                    // Animated Spring Physics Theme Switch (Explicit width & padding)
                     val thumbOffset by animateDpAsState(
                         targetValue = if (isDark) 18.dp else 0.dp,
                         animationSpec = spring(
@@ -350,7 +334,6 @@ fun BlindSightScreen(
                         }
                     }
 
-                    // Settings Button (Completely separated, dedicated 42dp clickable hitbox)
                     Box(
                         modifier = Modifier
                             .size(42.dp)
@@ -374,34 +357,6 @@ fun BlindSightScreen(
                 }
             }
 
-            // Subtle Disconnected Notice on Home Page
-            AnimatedVisibility(
-                visible = !isGlassesConnected,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF64748B))
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Glasses Disconnected",
-                        fontSize = 11.sp,
-                        color = textSecondary
-                    )
-                }
-            }
-
             // =================================================================
             // TEXT MEMORY FLOATING NOTIFICATION PILL
             // =================================================================
@@ -414,12 +369,12 @@ fun BlindSightScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 3.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .padding(horizontal = 16.dp, vertical = 3.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .background(if (isDark) Color(0xCC0A1934) else Color(0xEEFFFFFF))
-                        .border(1.dp, LiquidGlassBorder, RoundedCornerShape(18.dp))
+                        .border(1.dp, LiquidGlassBorder, RoundedCornerShape(16.dp))
                         .clickable { viewModel.setShowHistoryDialog(true) }
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                         .semantics {
                             role = Role.Button
                             contentDescription = "Text Memory: ${latestMessage?.text ?: ""}. Tap to view full speech transcript."
@@ -470,32 +425,342 @@ fun BlindSightScreen(
             }
 
             // =================================================================
-            // 2. CENTER: ANIMATED ALLY SMILEY COMPANION FACE
+            // 2. CENTER: LIVE CAMERA PREVIEW + COMPACT ALLY ORB (Zero Empty Space)
             // =================================================================
-            Spacer(modifier = Modifier.height(18.dp))
-
-            AllyFaceOrb(
-                appState = uiState.appState,
-                onClick = { viewModel.onTactileSingleTap() },
-                sizeDp = 260.dp,
-                isDarkMode = isDark,
+            Row(
                 modifier = Modifier
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "BlindSight companion face. State: ${uiState.appState.label}. Tap to talk or resume."
-                    }
-            )
+                    .fillMaxWidth()
+                    .weight(0.95f)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Live Camera Preview Viewport
+                val previewBorderColor = if (uiState.isCameraScanning || isGlassesConnected) {
+                    VividCyan
+                } else {
+                    LiquidGlassBorder
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color(0xFF071122))
+                        .border(1.5.dp, previewBorderColor, RoundedCornerShape(24.dp))
+                        .clickable { viewModel.describeScene() }
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Live camera preview. Tap to describe what is in front of you."
+                        }
+                ) {
+                    when {
+                        isGlassesConnected && latestBitmap != null -> {
+                            Image(
+                                bitmap = latestBitmap,
+                                contentDescription = "Live smart glasses view",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        uiState.isPhoneCameraFallbackEnabled && uiState.hasCameraPermission -> {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    TextureView(ctx).apply {
+                                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                            override fun onSurfaceTextureAvailable(
+                                                surface: SurfaceTexture,
+                                                width: Int,
+                                                height: Int
+                                            ) {
+                                                viewModel.attachCameraPreview(this@apply, width, height)
+                                            }
 
-            Spacer(modifier = Modifier.height(12.dp))
+                                            override fun onSurfaceTextureSizeChanged(
+                                                surface: SurfaceTexture,
+                                                width: Int,
+                                                height: Int
+                                            ) {
+                                                viewModel.updateCameraPreviewSize(this@apply, width, height)
+                                            }
+
+                                            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                                viewModel.detachCameraPreview(this@apply)
+                                                return true
+                                            }
+
+                                            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        latestBitmap != null -> {
+                            Image(
+                                bitmap = latestBitmap,
+                                contentDescription = "Last captured camera view",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        else -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Videocam,
+                                    contentDescription = null,
+                                    tint = VividCyan,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = if (!uiState.isPhoneCameraFallbackEnabled) {
+                                        "Phone Camera Off"
+                                    } else {
+                                        "Camera Preview Ready"
+                                    },
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = if (!uiState.isPhoneCameraFallbackEnabled) {
+                                        "Enable in Settings"
+                                    } else {
+                                        "Allow camera permission"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = TextSecondarySlate,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+
+                    // Top-left live source badge
+                    val badgeText = when {
+                        isGlassesConnected -> "GLASSES LIVE"
+                        uiState.isFrontCamera -> "FRONT CAM"
+                        uiState.hasCameraPermission && uiState.isPhoneCameraFallbackEnabled -> "BACK CAM LIVE"
+                        else -> "CAM STANDBY"
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xB3050C1A))
+                            .border(1.dp, Color(0x5538BDF8), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isGlassesConnected || (uiState.hasCameraPermission && uiState.isPhoneCameraFallbackEnabled)) {
+                                        Color(0xFF22C55E)
+                                    } else {
+                                        Color(0xFF94A3B8)
+                                    }
+                                )
+                        )
+                        Text(
+                            text = badgeText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+
+                    if (uiState.isCameraScanning) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ElectricCobalt.copy(alpha = 0.9f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "SCANNING",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    // Bottom crisp quick action bar inside camera viewport
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Transparent, Color(0xCC040914))
+                                )
+                            )
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ElectricCobalt)
+                                .clickable { viewModel.describeScene() }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Scan Scene",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xCC112240))
+                                .border(1.dp, LiquidGlassBorder, RoundedCornerShape(12.dp))
+                                .clickable { viewModel.readVisibleText() }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Read",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xCC112240))
+                                .border(1.dp, LiquidGlassBorder, RoundedCornerShape(12.dp))
+                                .clickable { viewModel.switchCamera() }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Flip",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VividCyan,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                // Right Column: Compact Companion Orb + Live Radar Pill
+                Column(
+                    modifier = Modifier
+                        .width(114.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(glassBg)
+                        .border(1.dp, LiquidGlassBorder, RoundedCornerShape(24.dp))
+                        .clickable { viewModel.onTactileSingleTap() }
+                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    AllyFaceOrb(
+                        appState = uiState.appState,
+                        onClick = { viewModel.onTactileSingleTap() },
+                        sizeDp = 96.dp,
+                        isDarkMode = isDark,
+                        modifier = Modifier
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = "BlindSight companion face. State: ${uiState.appState.label}. Tap to talk or resume."
+                            }
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    val orbBadgeText = when (uiState.appState) {
+                        AppState.STANDBY_PAUSED -> "Paused"
+                        AppState.WAKE_LISTENING, AppState.COMMAND_LISTENING -> "Listening"
+                        AppState.THINKING -> "Thinking"
+                        AppState.SPEAKING -> "Speaking"
+                        AppState.CONFIRMING -> "Ready"
+                        AppState.CAUTION -> "Caution"
+                        AppState.IDLE -> "Tap to Talk"
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ElectricCobalt.copy(alpha = 0.22f))
+                            .border(1.dp, ElectricCobalt.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = null,
+                            tint = VividCyan,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = orbBadgeText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = textPrimary,
+                            maxLines = 1
+                        )
+                    }
+
+                    if (isGlassesConnected) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Sensors,
+                                contentDescription = null,
+                                tint = VividCyan,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "${telemetry.centerCm}cm",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VividCyan
+                            )
+                        }
+                    }
+                }
+            }
 
             // =================================================================
-            // 4. BOTTOM 50%: MASSIVE TACTILE TOUCH GLASS SURFACE
+            // 3. BOTTOM TACTILE TOUCH GLASS SURFACE (Scrollable Clear Guidance)
             // =================================================================
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .clip(RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
+                    .clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp))
                     .background(
                         Brush.verticalGradient(
                             listOf(
@@ -505,18 +770,50 @@ fun BlindSightScreen(
                         )
                     )
                     .background(glassBg)
-                    .border(1.dp, LiquidGlassBorder, RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
-                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                    .border(1.dp, LiquidGlassBorder, RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp))
+                    .pointerInput(Unit) {
+                        var lastTapTime = 0L
+                        var tapCount = 0
+                        var tapJob: Job? = null
+
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val downChanges = event.changes.filter { it.changedToDown() }
+                                if (downChanges.size == 1 && event.changes.none { it.isConsumed }) {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastTapTime < 380L) {
+                                        tapCount++
+                                    } else {
+                                        tapCount = 1
+                                    }
+                                    lastTapTime = now
+
+                                    tapJob?.cancel()
+                                    tapJob = coroutineScope.launch {
+                                        delay(320L)
+                                        when (tapCount) {
+                                            1 -> viewModel.onTactileSingleTap()
+                                            2 -> viewModel.onTactileDoubleTap()
+                                            3 -> viewModel.onTactileTripleTap()
+                                            else -> viewModel.onTactileSingleTap()
+                                        }
+                                        tapCount = 0
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(horizontal = 22.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Conversational State Headline
                 val stateHeadline = when (uiState.appState) {
                     AppState.STANDBY_PAUSED -> "Paused (Standby)"
                     AppState.IDLE -> "Tap Lower Glass to Talk"
-                    AppState.WAKE_LISTENING, AppState.COMMAND_LISTENING -> "Listening to you…"
-                    AppState.THINKING -> "Thinking…"
-                    AppState.SPEAKING -> "BlindSight Guiding…"
+                    AppState.WAKE_LISTENING, AppState.COMMAND_LISTENING -> "Listening to you..."
+                    AppState.THINKING -> "Analyzing..."
+                    AppState.SPEAKING -> "BlindSight Guiding..."
                     AppState.CONFIRMING -> "Understood"
                     AppState.CAUTION -> "Caution"
                 }
@@ -531,11 +828,14 @@ fun BlindSightScreen(
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
                 ) {
                     Text(
                         text = stateHeadline,
-                        fontSize = 26.sp,
+                        fontSize = (23f * uiState.textSizeMultiplier).coerceIn(18f, 34f).sp,
                         fontWeight = FontWeight.Bold,
                         color = headlineColor,
                         textAlign = TextAlign.Center
@@ -543,7 +843,6 @@ fun BlindSightScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Prominent Spoken Text / Assistant Response
                     val primaryGuidanceText = if (uiState.statusText.isNotBlank()) {
                         uiState.statusText
                     } else {
@@ -552,10 +851,10 @@ fun BlindSightScreen(
 
                     Text(
                         text = "\"$primaryGuidanceText\"",
-                        fontSize = 20.sp,
+                        fontSize = (18f * uiState.textSizeMultiplier).coerceIn(15f, 28f).sp,
                         fontWeight = FontWeight.Medium,
                         color = textPrimary,
-                        lineHeight = 28.sp,
+                        lineHeight = (26f * uiState.textSizeMultiplier).coerceIn(22f, 38f).sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -563,14 +862,16 @@ fun BlindSightScreen(
                     )
                 }
 
-                // Blind Ergonomics Gesture Anchors
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "Tap: Talk  |  2x Tap: Scan Scene  |  3x Tap: Read Text  |  2-Finger: Stop",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = textSecondary,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
-                ) {
-                    // Bottom notice removed as requested by user
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
+                )
             }
         }
     }

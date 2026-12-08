@@ -60,6 +60,8 @@ data class UiState(
     val latestFrameBytes: ByteArray? = null,
     val latestFrameSource: CameraSource = CameraSource.NONE,
     val isPhoneCameraFallbackEnabled: Boolean = true,
+    val hasCameraPermission: Boolean = false,
+    val isFrontCamera: Boolean = false,
     val isHardwareGlassesConnected: Boolean = false,
     val voicePersona: VoicePersona = VoicePersona.AUTO,
     val singleTapAction: TactileAction = TactileAction.START_LISTENING,
@@ -103,6 +105,8 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
 
         _uiState.value = _uiState.value.copy(
             isPhoneCameraFallbackEnabled = repository.isPhoneCameraFallbackEnabled(),
+            hasCameraPermission = repository.hasCameraPermission(),
+            isFrontCamera = repository.isFrontCamera(),
             singleTapAction = sTap,
             doubleTapAction = dTap,
             tripleTapAction = tTap,
@@ -183,6 +187,51 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     fun onMicrophonePermissionGranted() {
         speechRecognizerHelper?.onPermissionGranted(_uiState.value.language.code)
         speechRecognizerHelper?.startListening(_uiState.value.language.code, forceRestart = true)
+    }
+
+    fun onCameraPermissionGranted() {
+        val granted = repository.hasCameraPermission()
+        _uiState.value = _uiState.value.copy(hasCameraPermission = granted)
+        if (granted) {
+            repository.restartCameraPreview()
+        }
+    }
+
+    fun refreshCameraPermission() {
+        val granted = repository.hasCameraPermission()
+        if (_uiState.value.hasCameraPermission != granted) {
+            _uiState.value = _uiState.value.copy(hasCameraPermission = granted)
+            if (granted) {
+                repository.restartCameraPreview()
+            }
+        }
+    }
+
+    fun attachCameraPreview(textureView: android.view.TextureView, width: Int, height: Int) {
+        repository.attachCameraPreview(textureView, width, height)
+    }
+
+    fun updateCameraPreviewSize(textureView: android.view.TextureView, width: Int, height: Int) {
+        repository.updateCameraPreviewSize(textureView, width, height)
+    }
+
+    fun detachCameraPreview(textureView: android.view.TextureView? = null) {
+        repository.detachCameraPreview(textureView)
+    }
+
+    fun switchCamera() {
+        hapticHelper.vibrateConfirm()
+        val isFront = repository.switchCamera()
+        val camNotice = if (_uiState.value.language == SupportedLanguage.HINDI) {
+            if (isFront) "फ्रंट कैमरा चालू किया गया।" else "बैक कैमरा चालू किया गया।"
+        } else {
+            if (isFront) "Switched to front camera." else "Switched to back camera."
+        }
+        _uiState.value = _uiState.value.copy(
+            isFrontCamera = isFront,
+            statusText = camNotice
+        )
+        speak(camNotice)
     }
 
     fun getGeminiApiKey(): String = repository.getGeminiApiKey()
@@ -694,7 +743,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         // 2. Vision / Camera query check: If user asks what they are looking at, what's in front, what they're holding,
         // whether it's safe to walk, or if they are currently on the Vision / Camera tab:
         val isVisualQuery = Regex(
-            "\\b(describe|look|see|holding|in front|ahead|around|what is this|what's this|what are these|what is that|what's that|read|sign|color|colour|door|obstacle|camera|view|walk|safe|clear|path|guide|सामने|आगे|देखो|दिख|पढ़ो|पहचानो|क्या है|रास्ता|चलूं|सुरक्षित)\\b",
+            "\\b(describe|look\\s+at|look\\s+ahead|looking\\s+at|what\\s+(is|can\\s+you|do\\s+you)\\s+see|see\\s+ahead|see\\s+in\\s+front|holding|in\\s+front|ahead|around\\s+me|what\\s+is\\s+this|what's\\s+this|what\\s+are\\s+these|what\\s+is\\s+that|what's\\s+that|read\\s+this|read\\s+the|read\\s+text|sign|color|colour|door|obstacle|camera|view|safe\\s+to\\s+walk|path\\s+clear|is\\s+it\\s+clear|is\\s+it\\s+safe|सामने|आगे|देखो|दिख|पढ़ो|पहचानो|क्या है|रास्ता|सुरक्षित)\\b",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(low) || (_uiState.value.selectedTab == AppTab.VISION)
 
@@ -797,19 +846,50 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 appState = AppState.THINKING,
-                statusText = "Reading text in view…"
+                isCameraScanning = true,
+                statusText = if (_uiState.value.language == SupportedLanguage.HINDI) {
+                    "कैमरे में दिख रहा टेक्स्ट पढ़ा जा रहा है…"
+                } else {
+                    "Reading text in camera view…"
+                }
             )
             hapticHelper.vibrateConfirm()
             ttsHelper?.playEarcon(TtsHelper.EarconType.WAKE)
 
             val frameData = repository.captureFreshFrameWithSource()
-            val imageBase64 = frameData.bytes?.let { bytes ->
-                android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            val freshBytes = frameData.bytes
+            if (freshBytes == null || freshBytes.isEmpty() || frameData.source == CameraSource.NONE) {
+                val noCamMsg = if (_uiState.value.language == SupportedLanguage.HINDI) {
+                    "कैमरा उपलब्ध नहीं है। कृपया कैमरा अनुमति दें या स्मार्ट चश्मा कनेक्ट करें।"
+                } else {
+                    "Camera is not available. Please grant camera permission or connect smart glasses to read text."
+                }
+                _uiState.value = _uiState.value.copy(
+                    isCameraScanning = false,
+                    latestFrameSource = CameraSource.NONE
+                )
+                deliverSpokenReply(noCamMsg)
+                return@launch
             }
-            val prompt = "Read all text, signs, labels, or numbers visible in this view clearly. If no text is visible, say 'No text visible'."
-            val reply = repository.queryGemini(prompt, imageBase64, _uiState.value.language)
-                ?: repository.queryGroq(prompt, _uiState.value.language)
-                ?: "No text detected."
+
+            _uiState.value = _uiState.value.copy(
+                isCameraScanning = false,
+                latestFrameBytes = freshBytes,
+                latestFrameSource = frameData.source
+            )
+            val imageBase64 = android.util.Base64.encodeToString(freshBytes, android.util.Base64.NO_WRAP)
+            val prompt = if (_uiState.value.language == SupportedLanguage.HINDI) {
+                "इस कैमरे की तस्वीर में दिखने वाला सभी टेक्स्ट, साइन, लेबल या नंबर स्पष्ट रूप से पढ़ें। यदि कोई टेक्स्ट नहीं दिख रहा है, तो कहें 'कोई टेक्स्ट दिखाई नहीं दे रहा है'।"
+            } else {
+                "Read all text, signs, labels, or numbers visible in this image clearly and concisely. If no text is visible, say 'No text visible'."
+            }
+            val reply = repository.queryVisionGroq(prompt, imageBase64, _uiState.value.language)
+                ?: repository.queryGemini(prompt, imageBase64, _uiState.value.language)
+                ?: if (_uiState.value.language == SupportedLanguage.HINDI) {
+                    "कैमरे से टेक्स्ट पढ़ा नहीं जा सका। कृपया नेटवर्क जांचें।"
+                } else {
+                    "Could not read text from the camera image. Please check your network connection."
+                }
 
             handleAiResponseWithActions(reply)
         }
@@ -942,6 +1022,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
         if (switchCamRegex.containsMatchIn(rawReply)) {
             text = text.replace(switchCamRegex, "").trim()
             val isFront = repository.switchCamera()
+            _uiState.value = _uiState.value.copy(isFrontCamera = isFront)
             val camNotice = if (isFront) "Switched to front camera." else "Switched to back camera."
             text = if (text.isNotBlank()) "$text $camNotice" else camNotice
             triggerConfirmEmotion()
@@ -1352,6 +1433,7 @@ class BlindSightViewModel(application: Application) : AndroidViewModel(applicati
     override fun onCleared() {
         super.onCleared()
         autoSweepJob?.cancel()
+        repository.detachCameraPreview()
         ttsHelper?.shutdown()
         speechRecognizerHelper?.destroy()
     }

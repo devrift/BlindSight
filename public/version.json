@@ -1,6 +1,6 @@
 {
-  "versionCode": 39,
+  "versionCode": 40,
   "versionName": "1.0.0",
   "apkUrl": "https://blindsightai.vercel.app/BlindSight-v1.0.0.apk",
-  "releaseNotes": "BlindSight v1.0.0 Build 39: Fixed Camera2 cancellation leak, SpeechRecognizer mic-hijack race condition, LocationWeatherHelper HTTP disconnect cleanup, edge voice word-boundary routing, web math/Unicode assistant sanitization, and added Robolectric + Python E2E verification tests."
+  "releaseNotes": "BlindSight v1.0.0 Build 40: Upgraded Gemini and Groq vision/chat API models and timeout handling, added live TextureView phone camera preview on Home screen alongside Ally companion orb, fixed header lens switch button and OCR vision pipeline, and improved guidance card readability."
 }

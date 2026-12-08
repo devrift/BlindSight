@@ -20,7 +20,7 @@ BlindSight is a voice-first navigation companion and mobility system for blind a
 
 3. **Tier 2 — Native Android Companion App (`app/`) & Web Distribution (`src/`, `public/`, `dist/`)**
    - **Package / Application ID**: `com.blindsight.companion` (Kotlin + Jetpack Compose, `minSdk = 26`, `targetSdk = 36`, `compileSdk = 36`).
-   - **Current Version**: `versionName = "1.0.0"`, `versionCode = 39` (defined in `app/build.gradle.kts` and `public/version.json`).
+   - **Current Version**: `versionName = "1.0.0"`, `versionCode = 40` (defined in `app/build.gradle.kts` and `public/version.json`).
    - **Web / OTA Distribution**: Vite + React 19 landing page & OTA update host deployed on Vercel at `https://blindsightai.vercel.app/`.
      - `public/version.json` and `dist/version.json` drive in-app OTA update checks (`AppUpdateHelper.kt`).
      - `public/BlindSight-v1.0.0.apk` is the primary OTA APK URL (`https://blindsightai.vercel.app/BlindSight-v1.0.0.apk`).

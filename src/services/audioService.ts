@@ -47,7 +47,7 @@ export const STOP_WORDS = ['stop', 'be quiet', 'quiet', 'cancel', 'shush'];
 export const SCENE_WORDS = ['describe', 'describe the scene', 'what is around me', "what's around me", 'what is in front of me', 'look for me'];
 
 export function cleanSpeech(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  return text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
 export class AudioService {

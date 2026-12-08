@@ -361,9 +361,10 @@ class JarvisVoiceAssistant:
         try:
             candidate_models = [
                 GEMINI_MODEL,
-                "gemini-2.0-flash",
-                "gemini-1.5-flash",
-                "gemini-2.0-flash-lite-preview-02-05"
+                "gemini-3.5-flash-lite",
+                "gemini-flash-lite-latest",
+                "gemini-3.5-flash",
+                "gemini-3.1-flash-lite"
             ]
             seen = set()
             models_to_try = [m for m in candidate_models if m and not (m in seen or seen.add(m))]
@@ -391,20 +392,18 @@ class JarvisVoiceAssistant:
                     }],
                     "generationConfig": {
                         "temperature": 0.0,
-                        "maxOutputTokens": 100,
-                        "thinkingConfig": {
-                            "thinkingBudget": 0
-                        }
+                        "maxOutputTokens": 120
                     }
                 }
-                resp = requests.post(url, json=payload, timeout=8)
+                resp = requests.post(url, json=payload, timeout=15)
                 if resp.status_code == 200:
                     data = resp.json()
                     candidates = data.get("candidates", [])
                     if candidates:
                         parts = candidates[0].get("content", {}).get("parts", [])
-                        if parts:
-                            text = parts[0].get("text", "").strip()
+                        non_thought = [p.get("text", "").strip() for p in parts if not p.get("thought") and p.get("text", "").strip()]
+                        if non_thought:
+                            text = non_thought[-1]
                             if text.lower() in ("(silence)", "none", "no speech", "silence", "no audio"):
                                 return ""
                             return clean_phonetic_substitutions(text)
@@ -548,10 +547,10 @@ class JarvisVoiceAssistant:
 
         candidate_models = [
             GEMINI_MODEL,
-            "gemini-2.0-flash",
-            "gemini-1.5-flash",
-            "gemini-2.0-flash-lite-preview-02-05",
-            "gemini-1.5-flash-8b"
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash",
+            "gemini-3.1-flash-lite"
         ]
         # Deduplicate while preserving order
         seen = set()
@@ -572,7 +571,7 @@ class JarvisVoiceAssistant:
                     model_url,
                     json=payload,
                     headers={"Content-Type": "application/json"},
-                    timeout=8.0
+                    timeout=15.0
                 )
                 if resp.ok:
                     data = resp.json()
