@@ -92,8 +92,11 @@ point `firmware/esp32_glasses/src/main.cpp` is a one-line `#include` wrapper.
 Arduino IDE users need **WiFiManager by tzapu** and **VL53L0X by Pololu**.
 
 Differences from the cane copies are **sensor layer only**: 3x VL53L0X
-time-of-flight on I2C (SDA 21 / SCL 23), XSHUT 13/14/27 with 10 k pulldowns,
-boot-assigned addresses 0x30/0x31/0x32, 33 ms timing budget. No-target reads
+time-of-flight on I2C (SDA 21 / SCL 23), XSHUT 13/14/27 driven by the ESP32
+(the modules carry the XSHUT and GPIO1 pull-ups; do not add external XSHUT
+pulldowns), boot-assigned addresses 0x30/0x31/0x32, 33 ms timing budget. SDA and
+SCL still need separate pull-ups to 3V3; the XSHUT/GPIO1 pull-ups do not bias
+the I2C bus. No-target reads
 return 999 cm exactly like the cane's `pulseIn` timeout, so every band rule
 (<25 stop, 25-45 steer, 45-100 careful, >=100 clear) is unchanged. Everything
 else (WiFiManager portal, Preferences-persisted server, /health probes,

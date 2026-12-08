@@ -39,7 +39,7 @@
 
 ### Three VL53L0X time-of-flight sensors (one shared I2C bus)
 
-| Sensor | VIN | GND | SDA | SCL | XSHUT (+10 kΩ pulldown) | I2C address (assigned at boot) |
+| Sensor | VIN | GND | SDA | SCL | XSHUT (module has onboard pull-up) | I2C address (assigned at boot) |
 |---|---|---|---|---|---|---|
 | Left (frame left pod, aimed ~15° left) | ESP32 3V3 | common GND | GPIO 21 | GPIO 23 | GPIO 13 | 0x30 |
 | Centre (frame centre pod, straight ahead) | ESP32 3V3 | common GND | GPIO 21 | GPIO 23 | GPIO 14 | 0x31 |
@@ -49,11 +49,21 @@ Rules that matter:
 
 - **VL53L0X does not remember its address.** All three chips power up at
   0x29. The firmware holds every XSHUT low, then wakes the sensors one at a
-  time and assigns 0x30/0x31/0x32. The **10 kΩ pulldown on each XSHUT** keeps
-  the chips asleep before `setup()` runs — without it, two chips can answer
-  at 0x29 simultaneously and the bus locks up.
+  time and assigns 0x30/0x31/0x32. The modules have onboard pull-ups on
+  **XSHUT and GPIO1**; the ESP32 actively drives XSHUT, so do **not** add the
+  external 10 kΩ pulldowns shown in earlier revisions. They are unnecessary
+  with a driven XSHUT, and while the ESP32 pin is high-impedance during reset
+  they form a divider with the onboard pull-up, leaving XSHUT at an undefined
+  level. GPIO1 is unconnected because the firmware polls distance instead of
+  using interrupts.
+- **SDA/SCL need separate pull-ups to 3V3.** The XSHUT/GPIO1 pull-ups do not
+  bias the I²C bus. Verify that the breakouts or another bus device provides
+  suitable SDA/SCL pull-ups; if none are present, fit one pair near the ESP32
+  (typically 2.2–4.7 kΩ for short 3.3 V wiring). Do not add a second pair
+  without checking, because parallel pull-ups can make the bus too strong.
 - SDA/SCL are daisy-chained sensor-to-sensor with short jumps; add nothing
-  else to this bus. 400 kHz, set by firmware.
+  else to this bus. 400 kHz, set by firmware; use 100 kHz temporarily if long
+  wiring or excessive capacitance prevents reliable scans.
 - Power the sensors from the DevKit **3V3 pin** (total sensor draw ≈ 60 mA,
   well inside the on-board regulator together with the ESP32 itself).
   Do not feed 5 V into a bare VL53L0X module's VDD pin unless your breakout

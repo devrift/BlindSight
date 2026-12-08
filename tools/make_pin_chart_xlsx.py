@@ -145,8 +145,8 @@ def sheet_read_this_first(glasses: dict[str, str]) -> list[list[object]]:
          "destroyed; a carrier with an onboard regulator survives, but nothing "
          "here needs 5 V")],
         ["I2C bus", "not mentioned at all", f"SDA {sda}, SCL {scl}",
-         ("every distance reading in the system arrives on these two wires, and "
-         "the old chart never listed them")],
+         ("every reading arrives on these wires. XSHUT/GPIO1 onboard pull-ups "
+         "do not bias SDA/SCL; verify the separate I2C pull-ups")],
         ["Ranging rate", "triggered per sensor",
          (f"{pin(glasses, 'TOF_BUDGET_US')} us budget "
          f"(about {round(1_000_000 / int(pin(glasses, 'TOF_BUDGET_US')))} "
@@ -213,22 +213,26 @@ def sheet_sensors(glasses: dict[str, str]) -> list[list[object]]:
          "the third is re-addressed, one at a time.")],
         [],
         ["Sensor", "Aim", "VCC", "GND", "SDA", "SCL", "XSHUT from GPIO",
-         "XSHUT pulldown", "Address assigned at boot"],
+         "Module XSHUT/GPIO1 pull-ups", "Address assigned at boot"],
         ["LEFT", "about 45 deg left", "3V3", "GND bus", f"GPIO {sda}",
-         f"GPIO {scl}", f"GPIO {pin(glasses, 'XSHUT_L')}", "10 kOhm to GND",
-         pin(glasses, "ADDR_L")],
+         f"GPIO {scl}", f"GPIO {pin(glasses, 'XSHUT_L')}",
+         "onboard (no external pulldown)", pin(glasses, "ADDR_L")],
         ["CENTRE", "straight ahead", "3V3", "GND bus", f"GPIO {sda}",
-         f"GPIO {scl}", f"GPIO {pin(glasses, 'XSHUT_C')}", "10 kOhm to GND",
-         pin(glasses, "ADDR_C")],
+         f"GPIO {scl}", f"GPIO {pin(glasses, 'XSHUT_C')}",
+         "onboard (no external pulldown)", pin(glasses, "ADDR_C")],
         ["RIGHT", "about 45 deg right", "3V3", "GND bus", f"GPIO {sda}",
-         f"GPIO {scl}", f"GPIO {pin(glasses, 'XSHUT_R')}", "10 kOhm to GND",
-         pin(glasses, "ADDR_R")],
+         f"GPIO {scl}", f"GPIO {pin(glasses, 'XSHUT_R')}",
+         "onboard (no external pulldown)", pin(glasses, "ADDR_R")],
         [],
-        ["The 10 kOhm pulldowns are not optional."],
-        [("Without them an XSHUT line floats while the ESP32 boots and two "
-         "sensors can wake at 0x29 at the same moment. Two devices answering one "
-         "address hold SDA low between them and the bus locks up - the sketch "
-         "then reads nothing from any sensor, including the one that is fine.")],
+        ["The onboard pull-ups are on XSHUT and GPIO1, NOT SDA/SCL."],
+        [("The ESP32 drives XSHUT directly. Do not fit external XSHUT pulldowns: "
+         "they contend with the onboard pull-up while the ESP32 pin is "
+         "high-impedance during reset, leaving XSHUT at an undefined level. "
+         "GPIO1 is not used by this firmware and stays unconnected.")],
+        [("SDA and SCL still need separate pull-ups to 3V3. Check whether the "
+         "breakouts or another device on the bus supplies them; if none are "
+         "present, fit one suitable pair near the ESP32 (typically 2.2-4.7 kOhm "
+         "for short 3.3 V wiring).")],
         [],
         ["Wiring notes"],
         [("Keep sensor cables short and away from the I2S audio wires. SDA and SCL "
@@ -390,9 +394,8 @@ def sheet_checklist(glasses: dict[str, str]) -> list[list[object]]:
         (f"ESP32 GPIO {pin(glasses, 'XSHUT_L')}", "LEFT VL53L0X XSHUT", "I2C"),
         (f"ESP32 GPIO {pin(glasses, 'XSHUT_C')}", "CENTRE VL53L0X XSHUT", "I2C"),
         (f"ESP32 GPIO {pin(glasses, 'XSHUT_R')}", "RIGHT VL53L0X XSHUT", "I2C"),
-        ("10 kOhm", "LEFT XSHUT to GND", "I2C"),
-        ("10 kOhm", "CENTRE XSHUT to GND", "I2C"),
-        ("10 kOhm", "RIGHT XSHUT to GND", "I2C"),
+        ("Meter check", "SDA and SCL each have a pull-up to 3V3", "I2C"),
+        ("Do NOT fit", "external XSHUT pulldowns - they are onboard", "I2C"),
         (f"ESP32 GPIO {pin(glasses, 'I2S_BCK')}", "PCM5102 BCK", "I2S"),
         (f"ESP32 GPIO {pin(glasses, 'I2S_WS')}", "PCM5102 LCK / LRCK", "I2S"),
         (f"ESP32 GPIO {pin(glasses, 'I2S_DIN')}", "PCM5102 DIN", "I2S"),
@@ -413,8 +416,10 @@ def sheet_checklist(glasses: dict[str, str]) -> list[list[object]]:
     rows.append(["After wiring", ("power up and confirm the serial log reports "
                  "three sensors answering at "
                  f"{pin(glasses, 'ADDR_L')}, {pin(glasses, 'ADDR_C')} and "
-                 f"{pin(glasses, 'ADDR_R')}. If only one answers, an XSHUT "
-                 "pulldown is missing or two sensors are both at 0x29.")])
+                 f"{pin(glasses, 'ADDR_R')}. If a sensor is missing, check its "
+                 "XSHUT voltage during the wake sequence and verify the "
+                 "separate SDA/SCL pull-ups; XSHUT/GPIO1 pull-ups do not bias "
+                 "the I2C bus.")])
     rows.append(["", ("Then confirm a clip plays. The data/ folder ships empty, "
                  "so silence usually means the clips were never copied, not that "
                  "the wiring is wrong.")])

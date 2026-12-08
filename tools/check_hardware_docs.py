@@ -273,11 +273,20 @@ def main() -> int:
         check(f"the pin chart names the GPIO for {name}",
               normalise(pins.get(name, "@@")) in normalise(chart),
               f"{pins.get(name)} is not in GLASSES_V1_PIN_CHART.md")
-    check("the pin chart records the 10 kΩ XSHUT pulldown",
-          "10 kΩ" in chart or "10 k&Omega;" in chart,
-          "without it two sensors wake at 0x29 and the bus locks up")
-    check("the diagram records the 10 kΩ XSHUT pulldown",
-          "10 kΩ" in diagram or "10 k&Omega;" in diagram)
+    check("the pin chart records the onboard XSHUT/GPIO1 pull-ups",
+          "XSHUT and GPIO1" in chart and "onboard pull-ups" in chart,
+          "the pull-ups are on XSHUT/GPIO1, not the I2C lines")
+    check("the pin chart requires separate SDA/SCL pull-ups",
+          "SDA/SCL need separate pull-ups" in chart,
+          "XSHUT/GPIO1 pull-ups do not bias the I2C bus")
+    check("the pin chart does not tell a builder to add an XSHUT pulldown",
+          "10 kΩ pulldown on each XSHUT" not in chart)
+    check("the diagram records the onboard XSHUT/GPIO1 pull-ups",
+          "XSHUT and GPIO1" in diagram and "onboard pull-ups" in diagram,
+          "the pull-ups are on XSHUT/GPIO1, not the I2C lines")
+    check("the diagram requires separate SDA/SCL pull-ups",
+          "NOT SDA/SCL" in diagram and "separate pull-ups" in diagram,
+          "a reader must not mistake XSHUT/GPIO1 pull-ups for I2C bias")
     check("the diagram explains why the addresses are assigned at boot",
           "0x29" in diagram and "power up" in diagram)
 
@@ -514,9 +523,17 @@ def main() -> int:
         check("the sensor sheet never asks for an ECHO divider",
               "ECHO" not in sensors.upper(),
               "a VL53L0X has no echo pin; only an HC-SR04 does")
-        check("the sensor sheet records the 10 kOhm XSHUT pulldown",
-              "10 k" in sensors.lower() or "10k" in sensors.lower(),
-              "without it two sensors wake at 0x29 and the bus locks up")
+        check("the sensor sheet records the onboard XSHUT/GPIO1 pull-ups",
+              "onboard" in sensors.lower()
+              and "XSHUT and GPIO1" in sensors
+              and "NOT SDA/SCL" in sensors,
+              "the pull-ups are on XSHUT/GPIO1, not the I2C lines")
+        check("the sensor sheet rules out external XSHUT pulldowns",
+              "Do not fit external XSHUT pulldowns" in sensors,
+              "an external pulldown fights the onboard pull-up")
+        check("the sensor sheet requires separate SDA/SCL pull-ups",
+              "SDA and SCL still need separate pull-ups" in sensors,
+              "XSHUT/GPIO1 pull-ups do not bias the I2C bus")
 
         # Row-scoped, not a search of the whole sheet. "GPIO 21" appears in the
         # checklist for the SDA wire; a sheet-wide substring test would also pass
@@ -540,6 +557,12 @@ def main() -> int:
                 check(f"the build checklist includes the {name} wire",
                       wire_listed(f"GPIO {pins[name]}", "XSHUT"),
                       f"no row pairs GPIO {pins[name]} with an XSHUT pin")
+        checklist_text = " ".join(" ".join(row) for row in checklist_rows)
+        check("the build checklist requires separate SDA/SCL pull-ups",
+              "pull-up to 3V3" in checklist_text,
+              "XSHUT/GPIO1 pull-ups do not bias the I2C bus")
+        check("the build checklist does not ask for XSHUT pulldowns",
+              "xshut to gnd" not in checklist_text.lower())
         check("the build checklist includes the 3V3 supply for the sensors",
               wire_listed("3V3", "VL53L0X"),
               "the sensors must not be fed from the 5 V bus")

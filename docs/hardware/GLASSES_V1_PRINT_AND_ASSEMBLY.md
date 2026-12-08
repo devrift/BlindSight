@@ -42,7 +42,10 @@
 
 1. Print + deburr everything; test-fit pods and CAM head **before** soldering.
 2. Solder 28 AWG silicone pigtails to each VL53L0X: VIN, GND, SDA, SCL, XSHUT.
-   Tin the XSHUT pad and fit the **10 kΩ pulldown on the sensor side**.
+   The modules already have pull-ups on XSHUT and GPIO1; **remove any 10 kΩ
+   XSHUT pulldowns fitted from an older revision** and leave GPIO1 unconnected.
+   Do not confuse those pull-ups with the I²C ones: SDA and SCL need separate
+   pull-ups to 3V3, so verify them before closing the frame.
 3. Seat the three sensors in the pods (aiming angles), route SDA/SCL as a
    daisy-chain L→C→R, plus the three XSHUT wires and the shared VIN/GND pair
    down the right temple channel into the toolbox.
@@ -59,7 +62,12 @@
 ## Bench test checklist (before anyone wears it)
 
 - [ ] Serial 115200 shows `VL53L0X LEFT/CENTRE/RIGHT: online at 0x30/0x31/0x32`.
-- [ ] I2C scan sees exactly 0x30/0x31/0x32 after boot (never three 0x29s).
+- [ ] I2C scan after firmware address assignment sees exactly 0x30/0x31/0x32.
+      A stand-alone scanner started before the sketch's wake-up sequence sees
+      only 0x29, and it cannot count several devices sharing that address.
+- [ ] With power off, verify continuity/shorts on SDA and SCL; with the bus
+      idle and powered, both sit near 3V3. XSHUT/GPIO1 pull-ups do not create
+      this high level — if SDA/SCL are not pulled up, fit one suitable pair.
 - [ ] Wall at ~20 cm → button → "Obstacle critical. Stop." + stop clip.
 - [ ] Wall at ~35 cm → a steer clip, direction flips when you move the wall
       from centre-left to centre-right.
