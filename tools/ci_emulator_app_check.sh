@@ -3,7 +3,7 @@
 # currently published APK and the candidate. EXPECT_COMPATIBLE=true asserts a
 # real in-place upgrade; false asserts the exact signature-conflict failure so
 # a future CI key change cannot silently ship a broken update path.
-set -euo pipefail
+set -eu
 
 BASELINE="$1"
 CANDIDATE="$2"
@@ -30,7 +30,7 @@ wait_for_boot() {
 wait_for_boot
 adb shell input keyevent KEYCODE_WAKEUP || true
 adb install "$BASELINE"
-BASE_VERSION="$(adb shell dumpsys package "$PACKAGE" | tr -d '\r' | grep -m1 versionCode)"
+BASE_VERSION="$(adb shell dumpsys package "$PACKAGE" | tr -d '\r' | grep 'versionCode' | tail -n 1)"
 echo "Installed baseline: $BASE_VERSION"
 
 set +e
@@ -126,9 +126,10 @@ if grep -Eq "Listening… Speak your question|Processing your words" "$UI_XML"; 
 fi
 echo "microphone returned to idle and stayed idle"
 
-if adb logcat -d -s AndroidRuntime:E | grep -q "FATAL EXCEPTION"; then
+CRASH_LOG="$(adb logcat -d -s AndroidRuntime:E)"
+if grep -q "FATAL EXCEPTION" <<<"$CRASH_LOG"; then
     echo "app crashed during the UI check"
-    adb logcat -d -s AndroidRuntime:E | tail -80
+    tail -80 <<<"$CRASH_LOG"
     exit 1
 fi
 echo "no AndroidRuntime crash"

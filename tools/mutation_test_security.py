@@ -109,10 +109,10 @@ CASES = [
       '                }'),
      'a no-match error restarts the microphone without a tap'),
     ('edge_server/jarvis_voice.py',
-     '        print("[BlindSight] Continuous wake-word listening is disabled; "\n'
-     '              "microphone capture is tap/request-triggered only.", flush=True)',
-     '        self._listener_thread = threading.Thread(target=lambda: None)\n'
-     '        self._listener_thread.start()',
+     ('        print("[BlindSight] Continuous wake-word listening is disabled; "\n'
+      '              "microphone capture is tap/request-triggered only.", flush=True)'),
+     ('        self._listener_thread = threading.Thread(target=lambda: None)\n'
+      '        self._listener_thread.start()'),
      'continuous gateway microphone listener returns'),
     ('app/src/main/java/com/example/ui/BlindSightViewModel.kt',
      ('        speechRecognizerHelper?.startListening(_uiState.value.language.code, forceRestart = false)\n'
