@@ -22,7 +22,8 @@
    `{"t":"reflex","rule":"..."}`; the Android app speaks it through the
    user's own earphones (TtsHelper). Works with Wi-Fi OFF, Pi OFF.
 3. **Phone speaker via web app**: companion/vision replies already speak in
-   the PWA (Web Speech), 7 languages.
+   the PWA (Web Speech), in the four shipped reply languages: English, Hindi,
+   Punjabi and Bengali.
 
 Rule: paths 2 and 3 are REDUNDANCY, never replacements for path 1.
 
@@ -110,9 +111,12 @@ downgrade.
 6. `esp32_main` (HC-SR04): a no-echo reading is ambiguous between "nothing
    within ~5 m" and "sensor unplugged", so two consecutive fully-silent button
    presses report "Sensors unverified" instead of "Path clear". The glasses
-   variant does not need the heuristic: `tofOk[]` tracks VL53L0X init failure
-   directly and refuses to claim clear when all three are offline.
+   variant does not need the heuristic: `tofOk[]` tracks VL53L0X init and
+   address verification directly and refuses to claim clear when all three are
+   offline. A failed sensor is held in shutdown so it cannot collide at 0x29
+   with the next one; boot/addressing uses 100 kHz, then ranging tries 400 kHz
+   and logs a 100 kHz fallback instead of silently losing sensors.
 
-`tools/test_edge_server.py` (37 checks, run by CI) pins rules 1-4 for the Pi
-gateway. It exists because a missing `import json` once made every crash answer
-"Path ahead appears clear." over a 200 OK.
+`tools/test_edge_server.py` (the full edge-server regression suite, run by CI)
+pins rules 1-4 for the Pi gateway. It exists because a missing `import json`
+once made every crash answer "Path ahead appears clear." over a 200 OK.

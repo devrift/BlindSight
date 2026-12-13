@@ -216,7 +216,7 @@
       { title: '3-Tier Safety Architecture', cat: 'Architecture', href: '#architecture', desc: 'Tier 0 Reflex, Tier 1 Edge, Tier 2 Cloud' },
       { title: 'Tier 0: Distance Reflex', cat: 'Hardware', href: '#tier0-reflex', desc: 'VL53L0X laser ToF on the glasses, HC-SR04 on the cane build, PCM5102 DAC alerts' },
       { title: 'Tier 1: Edge Vision (YOLOv8)', cat: 'AI Vision', href: '#tier1-edge', desc: 'Raspberry Pi ONNX offline object detection' },
-      { title: 'Tier 2: Companion & Android Shell', cat: 'Companion', href: '#tier2-companion', desc: 'Wake word, memory, 7 neural languages' },
+      { title: 'Tier 2: Companion & Android Shell', cat: 'Companion', href: '#tier2-companion', desc: 'Tap-to-speak, memory, 4 reply languages' },
       { title: 'Hardware Wiring V2 (Buck & Common Ground)', cat: 'Hardware', href: '#hardware-wiring', desc: '5V 3A single rail power & pinouts' },
       { title: 'HC-SR04 Voltage Divider Circuit (cane build)', cat: 'Hardware', href: '#ultrasonic-pins', desc: '1kΩ and 2kΩ resistors protect GPIO on the ultrasonic variant' },
       { title: 'Main ESP32 DevKit V1 Pinouts', cat: 'Hardware', href: '#main-esp32-pins', desc: 'GPIO 26/25/22 DAC, 13/14/27 Trig, 34/35/39 Echo' },
@@ -224,7 +224,7 @@
       { title: 'Bill of Materials (BOM)', cat: 'Hardware', href: '#bom', desc: 'Complete commodity component listing' },
       { title: 'Firmware Synchronization Contract', cat: 'Firmware', href: '#firmware-variants', desc: 'PlatformIO, Arduino IDE, PowerShell' },
       { title: '12 Audited Safety Rules', cat: 'Firmware', href: '#safety-rules', desc: 'Zero dead branches, stall recovery, fail-closed' },
-      { title: 'Voice Commands: "hey BlindSight"', cat: 'Voice', href: '#voice-commands', desc: 'Wake word continuous listening' },
+      { title: 'Voice Commands: tap to speak', cat: 'Voice', href: '#voice-commands', desc: 'One tap opens the microphone; there is no continuous wake-word listener' },
       { title: 'Voice Commands: "remember that ..."', cat: 'Voice', href: '#voice-commands', desc: 'Persistent 20-fact companion memory' },
       { title: 'Voice Commands: "what is around me"', cat: 'Voice', href: '#voice-commands', desc: 'Camera scene analysis and audio response' },
       { title: 'Voice Commands: "language hindi"', cat: 'Voice', href: '#voice-commands', desc: 'Switch neural TTS reply language' },
@@ -232,8 +232,8 @@
       { title: 'REST API: /api/prefs', cat: 'API', href: '#api-prefs', desc: 'Get and update language/voice preferences' },
       { title: 'REST API: /api/chat', cat: 'API', href: '#api-chat', desc: 'Send prompt with optional JPEG, receive audio' },
       { title: 'REST API: /api/latest-frame', cat: 'API', href: '#api-frame', desc: 'Freshest camera frame (<=30s), 404 on none' },
-      { title: 'Android Shell APK Installation', cat: 'Android', href: '#android-app', desc: 'Scoped self-signed SSL trust, background mic' },
-      { title: 'Automated CI & 93 Tests Summary', cat: 'Tests', href: '#testing-audit', desc: 'Anti-fake WAV verification, contract tests' }
+      { title: 'Android Shell APK Installation', cat: 'Android', href: '#android-app', desc: 'Scoped self-signed SSL trust, tap-only microphone' },
+      { title: 'Automated CI & Hardware Contract Checks', cat: 'Tests', href: '#testing-audit', desc: 'Firmware compiles, hardware-document checks, anti-fake WAV gates' }
     ];
 
     const homeItems = [

@@ -45,7 +45,7 @@ advise from the surviving sensors; if all three die it says **"Sensors
 offline. Proceed carefully."** and never claims the path is clear.
 
 The firmware now drives all XSHUT lines low **before** starting I²C, wakes one
-sensor at a time, and shuts a failed sensor back down so it cannot collide at
+sensor at a time, and holds a failed sensor in shutdown so it cannot collide at
 `0x29` with the next one. Boot/address assignment runs at 100 kHz; normal
 ranging tries 400 kHz and falls back to 100 kHz if an assigned sensor stops
 ACKing. The serial log names the failing stage and the I²C error (`address
@@ -60,7 +60,7 @@ Sensor layer only:
 | | Cane (`esp32_main`) | Glasses (`esp32_glasses`) |
 |---|---|---|
 | Range sensors | 3× HC-SR04 ultrasonic, TRIG/ECHO pairs, 1 kΩ/2 kΩ echo dividers | 3× VL53L0X ToF on one I2C bus (SDA 21, SCL 23), XSHUT 13/14/27 driven by the ESP32, module pull-ups on XSHUT/GPIO1 only, addresses 0x30/0x31/0x32 assigned at boot |
-| No-target reading | `pulseIn` timeout → 999 cm | ToF timeout / range-status 4-5 → 999 cm (same convention) |
+| No-target / lost read | `pulseIn` timeout → 999 cm | ToF library timeout → 999 cm (same convention); failed init/address checks set `tofOk[i] = false` → 999 cm |
 | All sensors dead | n/a | "Sensors offline. Proceed carefully." — never "Path clear" |
 | Everything else (portal, Preferences, probes, ESP-NOW, WAV guards, bands 25/45/100) | identical | identical |
 

@@ -14,6 +14,14 @@ documents. Nothing here holds a hardcoded pin number, so moving a pin in the
 sketch and not in the diagram fails the build - in both directions, since a
 diagram row naming a symbol the firmware has stopped defining fails too.
 
+The gate also pins the hardware sequence, not just the pin map: the glasses
+firmware must hold every XSHUT low before I2C starts, isolate failed sensors
+so they cannot collide at 0x29, verify assigned addresses, and use the
+100 kHz boot / 400 kHz run / 100 kHz fallback clock contract. The public
+hardware page, firmware guides and generated Excel chart must all describe
+that same behaviour. A documentation-only correction cannot leave the code
+behind again.
+
 Usage: python tools/check_hardware_docs.py
 Exit 0 when every document agrees with the code, 1 otherwise.
 """
@@ -40,6 +48,15 @@ PIN_XLSX_GENERATOR = REPO_ROOT / "tools/make_pin_chart_xlsx.py"
 GLASSES_INO = REPO_ROOT / "firmware/esp32_glasses/BlindSight_Glasses.ino"
 CAM_INO = REPO_ROOT / "firmware/esp32_cam/BlindSight_Camera.ino"
 CANE_DIAGRAM = REPO_ROOT / "docs/hardware/Blindsight_Wiring_Diagram_v2.html"
+INDEX_HTML = REPO_ROOT / "index.html"
+TECHNICAL_HTML = REPO_ROOT / "technical.html"
+QUICKSTART = REPO_ROOT / "QUICKSTART.md"
+README = REPO_ROOT / "README.md"
+SOFTWARE_MAP = REPO_ROOT / "docs/hardware/GLASSES_SOFTWARE_MAP.md"
+PROJECT_REPORT = REPO_ROOT / "docs/PROJECT_REPORT.md"
+SEARCH_INDEX = REPO_ROOT / "public/assets/js/main.js"
+FIRMWARE_VARIANTS = REPO_ROOT / "firmware/FIRMWARE_VARIANTS.md"
+GLASSES_README = REPO_ROOT / "firmware/esp32_glasses/README.md"
 
 # Pins a builder solders. Every one must appear in the diagram's pin table with
 # the value the firmware defines it as.
@@ -290,6 +307,93 @@ def main() -> int:
     check("the diagram explains why the addresses are assigned at boot",
           "0x29" in diagram and "power up" in diagram)
 
+    # ------------------------------------------------ firmware behaviour, not just pins
+    # The pull-up correction is only safe if the code really does isolate each
+    # sensor before waking the next one. Check the order in initToF(), and check
+    # the clocks the docs promise are the clocks the firmware uses.
+    check("the firmware defines the 100 kHz init clock",
+          pins.get("I2C_INIT_CLOCK_HZ") == "100000", str(pins.get("I2C_INIT_CLOCK_HZ")))
+    check("the firmware defines the 400 kHz run clock",
+          pins.get("I2C_RUN_CLOCK_HZ") == "400000", str(pins.get("I2C_RUN_CLOCK_HZ")))
+    ino_source = GLASSES_INO.read_text(encoding="utf-8")
+    init_start = ino_source.find("void initToF()")
+    init_end = ino_source.find("float readCm", init_start)
+    init_body = ino_source[init_start:init_end] if init_start >= 0 and init_end > init_start else ""
+    check("the firmware holds every sensor in reset before starting I2C",
+          "holdAllToFInReset();" in init_body
+          and init_body.find("holdAllToFInReset();") < init_body.find("Wire.begin"),
+          "all onboard XSHUT pull-ups would otherwise wake sensors at 0x29")
+    check("the firmware checks the factory address before library init",
+          "i2cPing(0x29)" in init_body)
+    check("the firmware verifies each newly assigned address",
+          "i2cPing(tofAddr[i])" in init_body)
+    check("the firmware returns a failed sensor to shutdown",
+          "digitalWrite(xshutPin[i], LOW);" in init_body,
+          "leaving it awake at 0x29 collides with the next sensor")
+    check("the firmware retries a failed 400 kHz bus at 100 kHz",
+          "retrying at 100 kHz" in init_body)
+
+    # ------------------------------------------------- public/docs clock and pull-up claims
+    check("the pin chart documents 100 kHz init and 400 kHz fallback behaviour",
+          "100 kHz" in chart and "400 kHz" in chart
+          and "falls back to 100 kHz" in chart)
+    check("the diagram documents 100 kHz init and 400 kHz fallback behaviour",
+          "100 kHz init + fallback" in diagram and "failed sensor" in diagram)
+    index_html = INDEX_HTML.read_text(encoding="utf-8")
+    check("the public hardware page documents the I2C clock strategy",
+          "100 kHz boot/addressing" in index_html
+          and "400 kHz ranging" in index_html
+          and "automatic 100 kHz fallback" in index_html)
+    check("the public hardware page separates XSHUT/GPIO1 from I2C pull-ups",
+          "separate SDA/SCL pull-ups" in index_html
+          and "XSHUT/GPIO1 pull-ups" in index_html)
+    technical_html = TECHNICAL_HTML.read_text(encoding="utf-8")
+    check("the technical hardware page documents XSHUT isolation and clocks",
+          "holds every XSHUT low" in technical_html
+          and "assigns 0x30/0x31/0x32 at 100 kHz" in technical_html
+          and "tries 400 kHz ranging" in technical_html
+          and "returns a failed sensor to shutdown" in technical_html
+          and "module pull-ups are on XSHUT and GPIO1" in technical_html)
+    quickstart = QUICKSTART.read_text(encoding="utf-8")
+    check("the quickstart warns about XSHUT/GPIO1 versus I2C pull-ups",
+          "holds all XSHUT lines low" in quickstart
+          and "100 kHz fallback" in quickstart
+          and "XSHUT/GPIO1, not SDA/SCL" in quickstart)
+    readme = README.read_text(encoding="utf-8")
+    check("the README keeps the XSHUT/GPIO1 and I2C pull-up distinction",
+          "onboard pull-ups on **XSHUT and" in readme
+          and "GPIO1**" in readme
+          and "do **not** bias the I²C bus" in readme)
+    software_map = SOFTWARE_MAP.read_text(encoding="utf-8")
+    check("the software map tracks the firmware isolation and clock contract",
+          "failed sensor is held in shutdown" in software_map
+          and "boot/addressing uses 100 kHz" in software_map
+          and "ranging tries 400 kHz" in software_map)
+    check("the software map names only the four shipped reply languages",
+          "four shipped reply languages" in software_map
+          and "7 languages" not in software_map)
+    report = PROJECT_REPORT.read_text(encoding="utf-8")
+    check("the project report describes the current firmware bring-up contract",
+          "holds all XSHUT lines low" in report
+          and "returns a failed sensor to shutdown" in report
+          and "addresses sensors at 100 kHz" in report
+          and "400 kHz for ranging" in report)
+    search_index = SEARCH_INDEX.read_text(encoding="utf-8")
+    check("the public search index does not advertise a wake word or 7 languages",
+          "Tap-to-speak, memory, 4 reply languages" in search_index
+          and "Wake word continuous listening" not in search_index
+          and "7 neural languages" not in search_index)
+    firmware_variants = FIRMWARE_VARIANTS.read_text(encoding="utf-8")
+    check("the firmware variant guide documents failure isolation and clocks",
+          "failed sensor" in firmware_variants
+          and "100 kHz" in firmware_variants
+          and "400 kHz" in firmware_variants)
+    glasses_readme = GLASSES_README.read_text(encoding="utf-8")
+    check("the glasses firmware README documents failure isolation and clocks",
+          "failed sensor" in glasses_readme
+          and "100 kHz" in glasses_readme
+          and "400 kHz" in glasses_readme)
+
     # The cane diagram describes different hardware. If it ever starts mentioning
     # the lasers, the two diagrams have been conflated.
     cane = CANE_DIAGRAM.read_text(encoding="utf-8")
@@ -534,6 +638,11 @@ def main() -> int:
         check("the sensor sheet requires separate SDA/SCL pull-ups",
               "SDA and SCL still need separate pull-ups" in sensors,
               "XSHUT/GPIO1 pull-ups do not bias the I2C bus")
+        check("the sensor sheet documents the firmware clock and isolation behaviour",
+              "Address assignment runs at 100 kHz" in sensors
+              and "Normal ranging tries 400 kHz" in sensors
+              and "returned to shutdown" in sensors,
+              "the workbook must describe the current firmware, not the old boot sequence")
 
         # Row-scoped, not a search of the whole sheet. "GPIO 21" appears in the
         # checklist for the SDA wire; a sheet-wide substring test would also pass

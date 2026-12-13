@@ -876,8 +876,8 @@ floor derived from how long the words take to say. A clip that does not contain 
   <li>Confirm every XSHUT wire is connected and remove any old external XSHUT pulldowns; the modules already pull XSHUT and GPIO1 up.</li>
   <li>Confirm the OV2640 FPC contacts face the right way and the socket latch is closed.</li>
   <li>Confirm the bulk capacitors are across the ESP32-CAM's 5 V and GND, as close to the board as the leads allow, with the polarity right.</li>
-  <li>Power up and watch the serial monitor. The I&sup2;C scan must show <strong>exactly one</strong> <code>0x29</code> while a single sensor is manually woken, then report each as <code>online at 0x30</code>, <code>0x31</code>, <code>0x32</code>.</li>
-  <li>If a sensor does not appear at its assigned address, check its XSHUT voltage during the wake sequence and isolate it from the others. A scanner cannot distinguish multiple devices sharing <code>0x29</code>.</li>
+  <li>Power up and watch the serial monitor. The I&sup2;C scan must show <strong>exactly one</strong> <code>0x29</code> while a single sensor is manually woken, then report each as <code>online at 0x30</code>, <code>0x31</code>, <code>0x32</code> and finish with <code>I2C: 400 kHz, all assigned sensors ACK</code>. A 100 kHz fallback message is a wiring fault to investigate, not a pass.</li>
+  <li>If a sensor does not appear at its assigned address, use the logged I²C error (`address NACK`, `timeout`, `other bus error`) and its XSHUT voltage during the wake sequence. A failed sensor is returned to shutdown so it cannot collide with the next one; a scanner cannot distinguish multiple devices sharing <code>0x29</code>.</li>
   <li>Press the button once with nothing in front of the glasses: expect a spoken reading, not silence and not a portal.</li>
   <li>Hand about 20 cm from the centre sensor: expect "Stop. Obstacle very close ahead."</li>
   <li>About 35 cm with a hand offset to one side: expect a steer clip naming the <em>open</em> side.</li>

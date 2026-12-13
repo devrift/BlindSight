@@ -61,7 +61,12 @@
 
 ## Bench test checklist (before anyone wears it)
 
-- [ ] Serial 115200 shows `VL53L0X LEFT/CENTRE/RIGHT: online at 0x30/0x31/0x32`.
+- [ ] Serial 115200 shows `VL53L0X LEFT/CENTRE/RIGHT: online at 0x30/0x31/0x32`
+      and `I2C: 400 kHz, all assigned sensors ACK`. A 100 kHz fallback message
+      is a wiring warning to investigate, not a healthy pass.
+- [ ] Any `no answer at 0x29`, `init failed`, or `did not ACK` line identifies
+      the failed sensor; the firmware then holds it in shutdown so it cannot
+      collide at 0x29 with the next sensor.
 - [ ] I2C scan after firmware address assignment sees exactly 0x30/0x31/0x32.
       A stand-alone scanner started before the sketch's wake-up sequence sees
       only 0x29, and it cannot count several devices sharing that address.

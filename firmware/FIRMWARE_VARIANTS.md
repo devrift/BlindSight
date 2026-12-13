@@ -96,7 +96,10 @@ time-of-flight on I2C (SDA 21 / SCL 23), XSHUT 13/14/27 driven by the ESP32
 (the modules carry the XSHUT and GPIO1 pull-ups; do not add external XSHUT
 pulldowns), boot-assigned addresses 0x30/0x31/0x32, 33 ms timing budget. SDA and
 SCL still need separate pull-ups to 3V3; the XSHUT/GPIO1 pull-ups do not bias
-the I2C bus. No-target reads
+the I2C bus. All XSHUT lines are held low before I2C starts and a failed sensor
+is returned to shutdown so it cannot collide at 0x29 with the next one. Address
+assignment runs at 100 kHz; ranging tries 400 kHz and falls back to 100 kHz if
+an assigned sensor stops ACKing. No-target reads
 return 999 cm exactly like the cane's `pulseIn` timeout, so every band rule
 (<25 stop, 25-45 steer, 45-100 careful, >=100 clear) is unchanged. Everything
 else (WiFiManager portal, Preferences-persisted server, /health probes,

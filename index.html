@@ -381,7 +381,7 @@
             <table class="specs-table">
               <caption>Measured and built values, not targets</caption>
               <tbody>
-                <tr><th scope="row">Distance sensing</th><td>3&times; VL53L0X laser time-of-flight, one I2C bus at 400 kHz, addresses 0x30/0x31/0x32 selected by XSHUT pins. 33 ms timing budget per sensor, about 30 readings a second each.</td></tr>
+                <tr><th scope="row">Distance sensing</th><td>3&times; VL53L0X laser time-of-flight, one I2C bus with separate SDA/SCL pull-ups; XSHUT/GPIO1 pull-ups are onboard and do not bias I2C. 100 kHz boot/addressing, 400 kHz ranging with automatic 100 kHz fallback. Addresses 0x30/0x31/0x32 selected by XSHUT pins; failed sensors are isolated to prevent 0x29 collisions. 33 ms timing budget per sensor, about 30 readings a second each.</td></tr>
                 <tr><th scope="row">Reflex bands</th><td>Under 25 cm stop &bull; 25&ndash;45 cm steer &bull; 45&ndash;100 cm proceed carefully &bull; over 100 cm clear.</td></tr>
                 <tr><th scope="row">Audio on the frame</th><td>PCM5102 I2S digital-to-analogue converter driving a small speaker. Six pre-recorded clips held in the ESP32&rsquo;s own flash, so no network is involved.</td></tr>
                 <tr><th scope="row">Camera</th><td>An ESP32-CAM at QVGA, JPEG quality 14, sent over ESP-NOW in 220-byte packets &mdash; at most 300 of them, 66 KB of frame &mdash; each carrying a magic number and a 16-bit checksum. A frame that stops arriving is abandoned after three seconds.</td></tr>

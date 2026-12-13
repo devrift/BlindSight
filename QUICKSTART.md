@@ -98,7 +98,10 @@ with the circuit diagram rather than with the firmware:
   [`docs/hardware/BlindSight_Glasses_Circuit_v3.html`](docs/hardware/BlindSight_Glasses_Circuit_v3.html).
   Open it in any browser. It carries the power tree, the camera flashing order,
   the BLE and ESP-NOW contracts, and a pre-power checklist to run with a
-  multimeter before the first switch-on.
+  multimeter before the first switch-on. The firmware holds all XSHUT lines low
+  before I2C, assigns addresses at 100 kHz, and tries 400 kHz for ranging with
+  a 100 kHz fallback. The module pull-ups are on XSHUT/GPIO1, not SDA/SCL;
+  verify the separate I2C pull-ups and do not fit the old XSHUT pulldowns.
 * Pin numbers in table form:
   [`docs/hardware/GLASSES_V1_PIN_CHART.md`](docs/hardware/GLASSES_V1_PIN_CHART.md).
 * The same pins as a spreadsheet with a tick-off build checklist, for printing or
