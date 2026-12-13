@@ -130,7 +130,7 @@ Configured in `firmware/esp32_glasses/BlindSight_Glasses.ino`:
 
 | Component | Function | ESP32 GPIO | Notes |
 |---|---|---|---|
-| **All 3 VL53L0X** | I²C SDA / SCL | `SDA 21` / `SCL 23` | one shared bus, 400 kHz; verify separate SDA/SCL pull-ups to 3V3 |
+| **All 3 VL53L0X** | I²C SDA / SCL | `SDA 21` / `SCL 23` | one shared bus; 100 kHz boot/addressing, 400 kHz ranging with automatic 100 kHz fallback; verify separate SDA/SCL pull-ups to 3V3 |
 | **VL53L0X LEFT** | XSHUT → address `0x30` | `GPIO 13` | module pulls XSHUT up; do not add a pulldown |
 | **VL53L0X CENTRE** | XSHUT → address `0x31` | `GPIO 14` | module pulls XSHUT up; do not add a pulldown |
 | **VL53L0X RIGHT** | XSHUT → address `0x32` | `GPIO 27` | module pulls XSHUT up; do not add a pulldown |

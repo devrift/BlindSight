@@ -93,6 +93,9 @@ constexpr int HTTP_TIMEOUT_MS = 60000;
 constexpr uint32_t FRAME_STALL_TIMEOUT_MS = 3000;
 constexpr uint32_t TOF_BUDGET_US = 33000;             // ~30 ranges/s per sensor
 constexpr uint16_t TOF_TIMEOUT_MS = 500;
+constexpr uint32_t I2C_RUN_CLOCK_HZ = 400000;       // normal ranging clock
+constexpr uint32_t I2C_INIT_CLOCK_HZ = 100000;      // robust boot/fallback clock
+constexpr uint16_t I2C_WIRE_TIMEOUT_MS = 50;        // do not hang on a stuck bus
 constexpr uint16_t MAGIC = 0xB517;
 constexpr size_t   CHUNK = 220;
 constexpr size_t   MAX_JPEG = 66000;
@@ -352,28 +355,135 @@ const int xshutPin[3] = {XSHUT_L, XSHUT_C, XSHUT_R};
 const uint8_t tofAddr[3] = {ADDR_L, ADDR_C, ADDR_R};
 const char *tofName[3] = {"LEFT", "CENTRE", "RIGHT"};
 
-void initToF() {
-  Wire.begin(I2C_SDA, I2C_SCL);
-  Wire.setClock(400000);
+uint8_t i2cPing(uint8_t address) {
+  Wire.beginTransmission(address);
+  return Wire.endTransmission();
+}
+
+const char *i2cErrorText(uint8_t error) {
+  // Arduino's standard endTransmission() codes, also used by the pinned
+  // Arduino-ESP32 2.0.17 core. Do not use core-specific error helpers here.
+  switch (error) {
+    case 0: return "ACK";
+    case 1: return "data too long";
+    case 2: return "address NACK";
+    case 3: return "data NACK";
+    case 4: return "other bus error";
+    case 5: return "timeout";
+    default: return "unknown error";
+  }
+}
+
+void holdAllToFInReset() {
   for (int i = 0; i < 3; i++) {
+    // Set the low output level first, then enable the driver. This avoids a
+    // high glitch while all three onboard XSHUT pull-ups are trying to wake
+    // their sensors at the factory address 0x29.
+    digitalWrite(xshutPin[i], LOW);
     pinMode(xshutPin[i], OUTPUT);
-    digitalWrite(xshutPin[i], LOW);  // hold in shutdown; module pulls it up when released
   }
   delay(150);
+}
+
+void warnIfI2cBusIsHeldLow() {
+  // This is a wiring warning, not proof of pull-ups: a floating input can read
+  // either level. A LOW line with all three sensors held in reset is actionable.
+  pinMode(I2C_SDA, INPUT);
+  pinMode(I2C_SCL, INPUT);
+  delayMicroseconds(20);
+  bool sdaHigh = digitalRead(I2C_SDA);
+  bool sclHigh = digitalRead(I2C_SCL);
+  if (!sdaHigh || !sclHigh) {
+    Serial.printf(
+        "I2C BUS WARNING: SDA=%s SCL=%s before init. Check the separate "
+        "SDA/SCL pull-ups, shorts and common ground; XSHUT/GPIO1 pull-ups "
+        "do not bias SDA/SCL.\n",
+        sdaHigh ? "HIGH" : "LOW", sclHigh ? "HIGH" : "LOW");
+  }
+}
+
+void initToF() {
+  // All three XSHUT lines must be low before any I2C traffic. Otherwise the
+  // onboard pull-ups can wake every sensor at 0x29 while the ESP32 is booting.
+  holdAllToFInReset();
+  warnIfI2cBusIsHeldLow();
+
+  Wire.begin(I2C_SDA, I2C_SCL);
+  Wire.setTimeOut(I2C_WIRE_TIMEOUT_MS);
+  Wire.setClock(I2C_INIT_CLOCK_HZ);  // address assignment is more tolerant here
+
   for (int i = 0; i < 3; i++) {
     digitalWrite(xshutPin[i], HIGH);
     delay(10);  // boot window for the chip to come up at 0x29
-    if (!tof[i].init()) {
-      Serial.printf("VL53L0X %s: init FAILED (check solder joints, VIN, SDA/SCL)\n", tofName[i]);
+
+    uint8_t ping = i2cPing(0x29);
+    if (ping != 0) {
+      Serial.printf(
+          "VL53L0X %s: no answer at 0x29 (%s, error %u). Check XSHUT, "
+          "power, SDA/SCL wiring and the separate SDA/SCL pull-ups.\n",
+          tofName[i], i2cErrorText(ping), ping);
+      // A sensor left awake at 0x29 collides with the next one we wake.
+      digitalWrite(xshutPin[i], LOW);
       continue;
     }
+
+    if (!tof[i].init()) {
+      Serial.printf(
+          "VL53L0X %s: ACK at 0x29 but init failed (wrong device, "
+          "intermittent bus, or power/reset problem).\n", tofName[i]);
+      digitalWrite(xshutPin[i], LOW);
+      continue;
+    }
+
     tof[i].setAddress(tofAddr[i]);
+    ping = i2cPing(tofAddr[i]);
+    if (ping != 0) {
+      Serial.printf(
+          "VL53L0X %s: address 0x%02X did not ACK after assignment "
+          "(%s, error %u).\n",
+          tofName[i], tofAddr[i], i2cErrorText(ping), ping);
+      digitalWrite(xshutPin[i], LOW);
+      continue;
+    }
+
     tof[i].setTimeout(TOF_TIMEOUT_MS);
     tof[i].setMeasurementTimingBudget(TOF_BUDGET_US);
     tof[i].startContinuous();
     tofOk[i] = true;
     Serial.printf("VL53L0X %s: online at 0x%02X\n", tofName[i], tofAddr[i]);
   }
+
+  // Ranging runs at 400 kHz when every assigned sensor ACKs. If the wiring
+  // cannot support it, fall back to 100 kHz instead of silently losing sensors.
+  int online = 0;
+  for (int i = 0; i < 3; i++) if (tofOk[i]) online++;
+  if (online > 0) {
+    Wire.setClock(I2C_RUN_CLOCK_HZ);
+    bool runClockOk = true;
+    for (int i = 0; i < 3; i++) {
+      if (tofOk[i] && i2cPing(tofAddr[i]) != 0) runClockOk = false;
+    }
+    if (!runClockOk) {
+      Wire.setClock(I2C_INIT_CLOCK_HZ);
+      Serial.println("I2C: 400 kHz check failed; retrying at 100 kHz");
+      for (int i = 0; i < 3; i++) {
+        if (!tofOk[i]) continue;
+        uint8_t ping = i2cPing(tofAddr[i]);
+        if (ping != 0) {
+          Serial.printf("VL53L0X %s: still offline at 100 kHz "
+                        "(%s, error %u)\n",
+                        tofName[i], i2cErrorText(ping), ping);
+          digitalWrite(xshutPin[i], LOW);
+          tofOk[i] = false;
+        }
+      }
+    } else {
+      Serial.println("I2C: 400 kHz, all assigned sensors ACK");
+    }
+  } else {
+    Wire.setClock(I2C_INIT_CLOCK_HZ);
+  }
+
   int dead = 0;
   for (int i = 0; i < 3; i++) if (!tofOk[i]) dead++;
   if (dead) Serial.printf("DEGRADED: %d of 3 range sensors offline at boot\n", dead);

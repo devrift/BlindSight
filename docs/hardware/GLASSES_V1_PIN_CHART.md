@@ -62,8 +62,10 @@ Rules that matter:
   (typically 2.2–4.7 kΩ for short 3.3 V wiring). Do not add a second pair
   without checking, because parallel pull-ups can make the bus too strong.
 - SDA/SCL are daisy-chained sensor-to-sensor with short jumps; add nothing
-  else to this bus. 400 kHz, set by firmware; use 100 kHz temporarily if long
-  wiring or excessive capacitance prevents reliable scans.
+  else to this bus. Address assignment runs at 100 kHz; normal ranging uses
+  400 kHz and automatically falls back to 100 kHz if a sensor stops ACKing.
+  A failed sensor is held in shutdown so it cannot collide at 0x29 with the
+  next sensor being addressed.
 - Power the sensors from the DevKit **3V3 pin** (total sensor draw ≈ 60 mA,
   well inside the on-board regulator together with the ESP32 itself).
   Do not feed 5 V into a bare VL53L0X module's VDD pin unless your breakout

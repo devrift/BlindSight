@@ -39,10 +39,19 @@ VL53L0X RIGHT: online at 0x32
 MAIN MAC: xx:xx:...   <- copy into the camera sketch
 ```
 
-Any `init FAILED` line = wiring/solder fault on that sensor. `DEGRADED: n of
-3 ... offline` means the reflex will advise from the surviving sensors; if
-all three die it says **"Sensors offline. Proceed carefully."** and never
-claims the path is clear.
+Any `no answer at 0x29`, `init failed`, or `did not ACK` line = wiring/solder
+fault on that sensor. `DEGRADED: n of 3 ... offline` means the reflex will
+advise from the surviving sensors; if all three die it says **"Sensors
+offline. Proceed carefully."** and never claims the path is clear.
+
+The firmware now drives all XSHUT lines low **before** starting I²C, wakes one
+sensor at a time, and shuts a failed sensor back down so it cannot collide at
+`0x29` with the next one. Boot/address assignment runs at 100 kHz; normal
+ranging tries 400 kHz and falls back to 100 kHz if an assigned sensor stops
+ACKing. The serial log names the failing stage and the I²C error (`address
+NACK`, `bus error`, `timeout`, etc.). A low SDA/SCL warning before init points
+to missing separate I²C pull-ups, a short, or a ground problem; the
+XSHUT/GPIO1 onboard pull-ups do not fix those lines.
 
 ## What differs from the cane firmware
 

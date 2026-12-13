@@ -233,6 +233,10 @@ def sheet_sensors(glasses: dict[str, str]) -> list[list[object]]:
          "breakouts or another device on the bus supplies them; if none are "
          "present, fit one suitable pair near the ESP32 (typically 2.2-4.7 kOhm "
          "for short 3.3 V wiring).")],
+        [("Firmware: all XSHUT lines are driven low before I2C starts. Address "
+         "assignment runs at 100 kHz; a failed sensor is returned to shutdown "
+         "so it cannot collide at 0x29. Normal ranging tries 400 kHz and falls "
+         "back to 100 kHz if a sensor stops ACKing.")],
         [],
         ["Wiring notes"],
         [("Keep sensor cables short and away from the I2S audio wires. SDA and SCL "
@@ -416,10 +420,11 @@ def sheet_checklist(glasses: dict[str, str]) -> list[list[object]]:
     rows.append(["After wiring", ("power up and confirm the serial log reports "
                  "three sensors answering at "
                  f"{pin(glasses, 'ADDR_L')}, {pin(glasses, 'ADDR_C')} and "
-                 f"{pin(glasses, 'ADDR_R')}. If a sensor is missing, check its "
-                 "XSHUT voltage during the wake sequence and verify the "
-                 "separate SDA/SCL pull-ups; XSHUT/GPIO1 pull-ups do not bias "
-                 "the I2C bus.")])
+                 f"{pin(glasses, 'ADDR_R')}. If a sensor is missing, read the "
+                 "logged I2C error, check its XSHUT voltage during the wake "
+                 "sequence and verify the separate SDA/SCL pull-ups; "
+                 "XSHUT/GPIO1 pull-ups do not bias the I2C bus. A failed sensor "
+                 "is held in shutdown so it cannot collide at 0x29.")])
     rows.append(["", ("Then confirm a clip plays. The data/ folder ships empty, "
                  "so silence usually means the clips were never copied, not that "
                  "the wiring is wrong.")])

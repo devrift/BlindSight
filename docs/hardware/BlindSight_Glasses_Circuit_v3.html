@@ -418,7 +418,7 @@ does not follow, the build fails. Anything not in this table is unused by the gl
   <line x1="352" y1="96" x2="416" y2="96" stroke="#58a6ff" stroke-width="2.5"/>
   <line x1="352" y1="228" x2="416" y2="228" stroke="#58a6ff" stroke-width="2.5"/>
   <line x1="352" y1="360" x2="416" y2="360" stroke="#58a6ff" stroke-width="2.5"/>
-  <text x="341" y="404" fill="#58a6ff" font-size="11" text-anchor="middle">SDA 21 / SCL 23 at 400 kHz</text>
+  <text x="341" y="404" fill="#58a6ff" font-size="11" text-anchor="middle">SDA 21 / SCL 23 · 400 kHz run / 100 kHz init + fallback</text>
   <text x="341" y="420" fill="#8b949e" font-size="10" text-anchor="middle">module pull-ups are on XSHUT + GPIO1, NOT SDA/SCL — verify I²C pull-ups separately</text>
 
   <!-- XSHUT lines, each separate -->
@@ -487,8 +487,13 @@ entirely, so the ESP32 can wake them one at a time and give each a new address f
 <tr><td>5</td><td>XSHUT 27 HIGH, re-address to <code>0x32</code> → RIGHT</td><td>All three, distinct addresses.</td></tr>
 <tr><td>6</td><td>Each sensor is pinged; a failure sets <code>tofOk[i] = false</code></td><td>That channel reads <code>999</code> forever, never a guess.</td></tr>
 </table>
+<p>
+The firmware holds all three XSHUT lines low before it starts I&sup2;C, then wakes one sensor at a time at
+100 kHz. If a sensor fails to ACK or initialise, it is driven back into shutdown so it cannot collide at
+<code>0x29</code> with the next sensor. After address assignment the firmware checks every sensor at 400 kHz;
+if any fails that check it retries the bus at 100 kHz and logs the per-sensor error.
+</p>
 <div class="bad">
-  <strong>An XSHUT held at the wrong level breaks the wake-up sequence.</strong>
   The modules already pull XSHUT up; do not fit the old external 10 k&Omega; pulldowns. While the ESP32 pin is
   high-impedance during reset they form a divider with the onboard pull-up and can leave XSHUT neither cleanly high
   nor low before the firmware takes control. During steps 1–2, each inactive XSHUT must measure close to 0 V and the
